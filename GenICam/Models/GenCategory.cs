@@ -1,8 +1,7 @@
-﻿using System;
+using GenICam.Mvvm;
+using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using Prism.Commands;
-using Prism.Mvvm;
 
 namespace GenICam
 {

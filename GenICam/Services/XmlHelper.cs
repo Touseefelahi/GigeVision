@@ -231,7 +231,7 @@ namespace GenICam
                 switch (node.Name)
                 {
                     case nameof(CategoryType.StringReg):
-                        genCategory = GetStringCategory(node);
+                        genCategory = await GetStringCategory(node);
                         break;
 
                     case nameof(CategoryType.Enumeration):
@@ -412,7 +412,7 @@ namespace GenICam
                             pNode = ReadPNode(node.InnerText);
                             if (pNode != null)
                             {
-                                if (pNode.Attributes["Name"].Value.EndsWith("Expr") || pNode.Attributes["Name"].Value.EndsWith("Conv"))
+                                if (IsFormulaNode(pNode))
                                 {
                                     pValue = await GetFormula(pNode);
                                 }
@@ -469,7 +469,7 @@ namespace GenICam
                     XmlNode pNode = ReadPNode(pValueNode.InnerText);
                     if (pNode != null)
                     {
-                        if (pNode.Attributes["Name"].Value.EndsWith("Expr") || pNode.Attributes["Name"].Value.EndsWith("Conv"))
+                        if (IsFormulaNode(pNode))
                         {
                             pValue = await GetFormula(pNode);
                         }
@@ -544,7 +544,7 @@ namespace GenICam
                     var pNode = ReadPNode(enumPValue.InnerText);
                     if (pNode != null)
                     {
-                        if (pNode.Attributes["Name"].Value.EndsWith("Expr") || pNode.Attributes["Name"].Value.EndsWith("Conv"))
+                        if (IsFormulaNode(pNode))
                         {
                             pValue = await GetFormula(pNode);
                         }
@@ -571,7 +571,7 @@ namespace GenICam
             }
         }
 
-        private ICategory GetStringCategory(XmlNode xmlNode)
+        private async Task<ICategory> GetStringCategory(XmlNode xmlNode)
         {
             try
             {
@@ -591,8 +591,31 @@ namespace GenICam
                     }
                 }
 
-                ushort length = ushort.Parse(SelectSingleNode(xmlNode, NodeLength).InnerText);
-                GenAccessMode accessMode = (GenAccessMode)Enum.Parse(typeof(GenAccessMode), SelectSingleNode(xmlNode, NodeAccessMode).InnerText);
+                // Length is a constant or a pointer to another node (pLength); AccessMode defaults to RO
+                ushort length = 0;
+                var lengthNode = SelectSingleNode(xmlNode, NodeLength);
+                if (lengthNode != null)
+                {
+                    length = ushort.Parse(lengthNode.InnerText);
+                }
+                else if (SelectSingleNode(xmlNode, "pLength") is XmlNode pLengthNode && ReadPNode(pLengthNode.InnerText) is XmlNode lengthTarget)
+                {
+                    try
+                    {
+                        var lengthValue = await PNodeToPValue(lengthTarget);
+                        length = (ushort)Math.Clamp(await lengthValue.GetValueAsync() ?? 0, 0, 512);
+                    }
+                    catch (Exception)
+                    {
+                        length = 0;
+                    }
+                }
+                if (length == 0)
+                {
+                    length = 64;
+                }
+                var accessModeNode = SelectSingleNode(xmlNode, NodeAccessMode);
+                GenAccessMode accessMode = accessModeNode != null ? (GenAccessMode)Enum.Parse(typeof(GenAccessMode), accessModeNode.InnerText) : GenAccessMode.RO;
 
                 return new GenStringReg(categoryProperties, address, length, accessMode, GenPort, null);
             }
@@ -727,12 +750,21 @@ namespace GenICam
             }
         }
 
+        /// <summary>
+        /// Formula nodes are recognised by their element (IntSwissKnife, SwissKnife, IntConverter, Converter), not by vendor naming habits
+        /// such as the Expr/Conv suffixes: Cognex, Baumer and others use different names.
+        /// </summary>
+        private static bool IsFormulaNode(XmlNode pNode)
+        {
+            return pNode.Name is "IntSwissKnife" or "SwissKnife" or "IntConverter" or "Converter";
+        }
+
         private async Task<IPValue> PNodeToPValue(XmlNode pNode)
         {
             IPValue pValue = null;
             if (pNode != null)
             {
-                if (pNode.Attributes["Name"].Value.EndsWith("Expr") || pNode.Attributes["Name"].Value.EndsWith("Conv"))
+                if (IsFormulaNode(pNode))
                 {
                     pValue = await GetFormula(pNode);
                 }
@@ -773,7 +805,7 @@ namespace GenICam
 
                 if (pNode != null)
                 {
-                    if (pNode.Attributes["Name"].Value.EndsWith("Expr") || pNode.Attributes["Name"].Value.EndsWith("Conv"))
+                    if (IsFormulaNode(pNode))
                     {
                         pValue = await GetFormula(pNode);
                     }
@@ -979,13 +1011,9 @@ namespace GenICam
                             var pNode = ReadPNode(node.InnerText);
                             if (pNode != null)
                             {
-                                if (pNode.Attributes["Name"].Value.EndsWith("Expr"))
+                                if (IsFormulaNode(pNode))
                                 {
-                                    pValue = await GetIntSwissKnife(pNode);
-                                }
-                                else if (pNode.Attributes["Name"].Value.EndsWith("Conv"))
-                                {
-                                    pValue = await GetConverter(pNode);
+                                    pValue = await GetFormula(pNode);
                                 }
                                 else if (pNode.Attributes["Name"].Value.EndsWith("_Float") || pNode.Attributes["Name"].Value.EndsWith("_Int") || pNode.Attributes["Name"].Value.EndsWith("_Bit"))
                                 {
