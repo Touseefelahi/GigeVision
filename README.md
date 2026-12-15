@@ -1,5 +1,37 @@
 # GigeVision
-Simple GigeVision implementation, GVSP, GVCP protocol implemented
+GigE Vision implementation in C#: GVCP (control), GVSP (streaming) and GenICam (camera features), for .NET 10.
+
+## What is in version 3
+
+- GVCP: acknowledge ids are matched, lost commands are retried, PENDING_ACK is honoured, one locked control channel (no heartbeat races)
+- GVSP: standard and extended ids (GVSP 2.0, 64 bit block ids), out of order packets, **packet resend**, several receive threads,
+  big socket buffer, frames delivered on their own thread so a slow consumer never makes the receiver lose packets
+- GenICam: float registers, vendor XML files that do not follow Basler naming (Cognex...), no Prism dependency
+- `PixelConverter`: any common pixel format (mono, Bayer, packed 10/12 bit, RGB, YUV) to BGRA for display
+- `GigeVision.OpenCV`: receiver that fills OpenCV (Emgu CV) Mats, with demosaic
+- `GigeVision.Avalonia`: image viewer control (wheel zoom, fit, 1:1, pan, pixel position and value) and a device control panel
+  that lists every feature of the camera XML with an editor, plus raw register read and write
+- `GigeVision.Simulator`: a software GigE Vision camera (with packet loss, lost commands, stale acks and slow commands on demand),
+  `GigeVision.Simulator.Avalonia` is its window
+- `GigeVisionLibrary.Avalonia`: camera viewer app (discovery, stream, record, snapshot, features)
+- `GigeVision.Tests`: unit tests and end to end tests against the simulator (`dotnet test GigeVision.Tests`)
+
+## Try it without a camera
+
+    dotnet run --project GigeVision.Simulator.Avalonia      # Start camera (port 3956 on 127.0.0.1)
+    dotnet run --project GigeVisionLibrary.Avalonia         # IP 127.0.0.1, port 3956, Connect, Start
+
+## Streaming in a few lines
+
+    var gvcp = new Gvcp { CameraIp = "192.168.10.224" };
+    var camera = new Camera(gvcp);
+    camera.FrameReady += (sender, raw) => { /* raw bytes of one frame, copy them if you keep them */ };
+    // or, with all the frame details (block id, pixel format, missing packets...):
+    // ((StreamReceiverBase)camera.StreamReceiver).FrameReceived += (s, frame) => { ... };
+    bool started = await camera.StartStreamAsync();   // packet size from the network MTU, resend on when the camera supports it
+    ...
+    await camera.StopStream();                         // AcquisitionStop, releases the camera
+
 
 ## How to use:
 
