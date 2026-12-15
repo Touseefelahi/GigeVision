@@ -1,0 +1,132 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:dc="using:GigeVision.Avalonia.DeviceControl"
+             x:Class="GigeVision.Avalonia.DeviceControl.DeviceControlView"
+             x:DataType="dc:DeviceControlViewModel">
+
+  <UserControl.DataTemplates>
+    <!-- Editors for each kind of feature -->
+    <DataTemplate DataType="dc:IntegerFeature">
+      <StackPanel Orientation="Horizontal" Spacing="6">
+        <NumericUpDown Value="{Binding Value}" Minimum="{Binding Minimum}" Maximum="{Binding Maximum}" Increment="{Binding Increment}"
+                       FormatString="0" MinWidth="140" IsReadOnly="{Binding IsReadOnly}" x:Name="Editor"
+                       ToolTip.Tip="{Binding Range}" />
+        <Button Content="Set" IsVisible="{Binding IsWritable}" Command="{Binding ApplyCommand}" CommandParameter="{x:Null}" />
+        <TextBlock Text="{Binding Unit}" VerticalAlignment="Center" Opacity="0.7" />
+      </StackPanel>
+    </DataTemplate>
+    <DataTemplate DataType="dc:FloatFeature">
+      <StackPanel Orientation="Horizontal" Spacing="6">
+        <NumericUpDown Value="{Binding Value}" Minimum="{Binding Minimum}" Maximum="{Binding Maximum}"
+                       FormatString="G6" MinWidth="140" IsReadOnly="{Binding IsReadOnly}" ToolTip.Tip="{Binding Range}" />
+        <Button Content="Set" IsVisible="{Binding IsWritable}" Command="{Binding ApplyCommand}" CommandParameter="{x:Null}" />
+        <TextBlock Text="{Binding Unit}" VerticalAlignment="Center" Opacity="0.7" />
+      </StackPanel>
+    </DataTemplate>
+    <DataTemplate DataType="dc:EnumerationFeature">
+      <ComboBox ItemsSource="{Binding Entries}" SelectedItem="{Binding SelectedEntry}" MinWidth="180" IsEnabled="{Binding IsWritable}" />
+    </DataTemplate>
+    <DataTemplate DataType="dc:BooleanFeature">
+      <ToggleSwitch IsChecked="{Binding Value}" IsEnabled="{Binding IsWritable}" OnContent="True" OffContent="False" />
+    </DataTemplate>
+    <DataTemplate DataType="dc:CommandFeature">
+      <Button Content="Execute" Command="{Binding ExecuteCommand}" Classes="accent" />
+    </DataTemplate>
+    <DataTemplate DataType="dc:StringFeature">
+      <StackPanel Orientation="Horizontal" Spacing="6">
+        <TextBox Text="{Binding Value}" MinWidth="220" IsReadOnly="{Binding IsReadOnly}" />
+        <Button Content="Set" IsVisible="{Binding IsWritable}" Command="{Binding ApplyCommand}" CommandParameter="{x:Null}" />
+      </StackPanel>
+    </DataTemplate>
+    <DataTemplate DataType="dc:RawFeature">
+      <TextBlock Text="{Binding Value}" VerticalAlignment="Center" />
+    </DataTemplate>
+    <DataTemplate DataType="dc:CategoryNode">
+      <Panel />
+    </DataTemplate>
+  </UserControl.DataTemplates>
+
+  <TabControl>
+    <TabItem Header="Features">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,4,0,8">
+          <TextBox Watermark="Search features" Text="{Binding SearchText}" MinWidth="220" />
+          <ComboBox ItemsSource="{Binding VisibilityLevels}" SelectedItem="{Binding VisibilityLevel}" ToolTip.Tip="Visibility level" />
+          <Button Content="Load" Command="{Binding LoadCommand}" ToolTip.Tip="Read the camera XML and all values" />
+          <Button Content="Refresh" Command="{Binding RefreshAllCommand}" ToolTip.Tip="Read all values again" />
+          <ToggleButton Content="In control" IsChecked="{Binding IsInControl, Mode=OneWay}" Command="{Binding ToggleControlCommand}"
+                        ToolTip.Tip="Take or release the control privilege (writes take it automatically)" />
+          <TextBlock Text="{Binding Status}" VerticalAlignment="Center" Opacity="0.8" />
+        </StackPanel>
+
+        <!-- Description of the selected feature -->
+        <Border DockPanel.Dock="Bottom" Padding="8" Margin="0,8,0,0" CornerRadius="4" BorderThickness="1"
+                BorderBrush="{DynamicResource ThemeBorderMidBrush}" IsVisible="{Binding SelectedFeature, Converter={x:Static ObjectConverters.IsNotNull}}">
+          <StackPanel Spacing="2">
+            <TextBlock FontWeight="SemiBold" Text="{Binding SelectedFeature.Name, FallbackValue=''}" />
+            <TextBlock TextWrapping="Wrap" Text="{Binding SelectedFeature.Description, FallbackValue=''}" />
+            <TextBlock Opacity="0.7">
+              <Run Text="{Binding SelectedFeature.Kind, FallbackValue=''}" />
+              <Run Text="  access " />
+              <Run Text="{Binding SelectedFeature.AccessMode, FallbackValue=''}" />
+              <Run Text="  visibility " />
+              <Run Text="{Binding SelectedFeature.Visibility, FallbackValue=''}" />
+              <Run Text="  register " />
+              <Run Text="{Binding SelectedFeature.RegisterAddress, FallbackValue=''}" />
+            </TextBlock>
+          </StackPanel>
+        </Border>
+
+        <TreeView ItemsSource="{Binding Roots}" SelectedItem="{Binding SelectedFeature}">
+          <TreeView.ItemContainerTheme>
+            <ControlTheme TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}" x:DataType="dc:FeatureNode">
+              <Setter Property="IsExpanded" Value="{Binding IsExpanded}" />
+            </ControlTheme>
+          </TreeView.ItemContainerTheme>
+          <TreeView.ItemTemplate>
+            <TreeDataTemplate DataType="dc:FeatureNode" ItemsSource="{Binding VisibleChildren}">
+              <Grid ColumnDefinitions="260,*" MinHeight="30" ToolTip.Tip="{Binding ToolTip}">
+                <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                  <ContentControl Content="{Binding}" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding Error}" Foreground="IndianRed" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="320" />
+                </StackPanel>
+              </Grid>
+            </TreeDataTemplate>
+          </TreeView.ItemTemplate>
+        </TreeView>
+      </DockPanel>
+    </TabItem>
+
+    <TabItem Header="Registers">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,4,0,8">
+          <TextBlock Text="Address" VerticalAlignment="Center" />
+          <TextBox Text="{Binding RawAddress}" MinWidth="120" Watermark="0x0A00" />
+          <TextBlock Text="Value" VerticalAlignment="Center" />
+          <TextBox Text="{Binding RawValue}" MinWidth="120" Watermark="0x00000000" />
+          <Button Content="Read" Command="{Binding ReadRawCommand}" />
+          <Button Content="Write" Command="{Binding WriteRawCommand}" />
+          <TextBlock Text="{Binding RawStatus}" VerticalAlignment="Center" Opacity="0.8" />
+          <Button Content="Read all" Command="{Binding RefreshRegistersCommand}" Margin="16,0,0,0" />
+        </StackPanel>
+        <ScrollViewer>
+          <ItemsControl ItemsSource="{Binding Registers}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate DataType="dc:RegisterRow">
+                <Grid ColumnDefinitions="320,80,140,Auto,Auto,*" Margin="0,1">
+                  <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Grid.Column="1" Text="{Binding AddressText}" VerticalAlignment="Center" FontFamily="monospace" />
+                  <TextBox Grid.Column="2" Text="{Binding Value}" FontFamily="monospace" />
+                  <Button Grid.Column="3" Content="Read" Command="{Binding ReadCommand}" Margin="4,0" />
+                  <Button Grid.Column="4" Content="Write" Command="{Binding WriteCommand}" />
+                  <TextBlock Grid.Column="5" Text="{Binding Decoded}" VerticalAlignment="Center" Margin="8,0" Opacity="0.8" />
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </DockPanel>
+    </TabItem>
+  </TabControl>
+</UserControl>

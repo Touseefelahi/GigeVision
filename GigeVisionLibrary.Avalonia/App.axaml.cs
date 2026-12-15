@@ -1,31 +1,27 @@
-﻿using Avalonia;
+using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
-using Avalonia.Data.Core.Plugins;
 using Avalonia.Markup.Xaml;
-
 using GigeVisionLibrary.Avalonia.ViewModels;
 using GigeVisionLibrary.Avalonia.Views;
 
-namespace GigeVisionLibrary.Avalonia;
-
-public partial class App : Application
+namespace GigeVisionLibrary.Avalonia
 {
-    public override void Initialize()
+    public partial class App : Application
     {
-        AvaloniaXamlLoader.Load(this);
-    }
-
-    public override void OnFrameworkInitializationCompleted()
-    {
-        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        public override void Initialize()
         {
-            BindingPlugins.DataValidators.RemoveAt(0);
-            desktop.MainWindow = new MainWindow
-            {
-                DataContext = new MainWindowViewModel(),
-            };
+            AvaloniaXamlLoader.Load(this);
         }
 
-        base.OnFrameworkInitializationCompleted();
+        public override void OnFrameworkInitializationCompleted()
+        {
+            if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+            {
+                var viewModel = new MainWindowViewModel();
+                desktop.MainWindow = new MainWindow { DataContext = viewModel };
+                desktop.ShutdownRequested += async (_, _) => await viewModel.ShutdownAsync();
+            }
+            base.OnFrameworkInitializationCompleted();
+        }
     }
 }

@@ -1,67 +1,75 @@
-<Window x:Class="GigeVisionLibrary.Avalonia.Views.MainWindow"
-        xmlns="https://github.com/avaloniaui"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    Title="Gige Raw Capture"
-    Width="970"
-    Height="730"
-    mc:Ignorable="d">
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:GigeVisionLibrary.Avalonia.ViewModels"
+        xmlns:controls="using:GigeVision.Avalonia.Controls"
+        xmlns:dc="using:GigeVision.Avalonia.DeviceControl"
+        xmlns:models="using:GigeVision.Core.Models"
+        xmlns:actipro="http://schemas.actiprosoftware.com/avaloniaui"
+        x:Class="GigeVisionLibrary.Avalonia.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="GigE Viewer" Width="1400" Height="860" Icon="/Assets/avalonia-logo.ico">
 
-	<Grid ColumnDefinitions="auto,*,auto" RowDefinitions="auto,*">
-		<TextBox
-            Grid.Column="1"
-            MinWidth="200"
-            HorizontalAlignment="Center"
-            VerticalAlignment="Top"
-            Text="{Binding Ip}" />
-		<StackPanel
-            Grid.Row="1"
-            HorizontalAlignment="Left"
-            VerticalAlignment="Center"
-            Orientation="Vertical">
-			<Button
-                Margin="3"
-                HorizontalAlignment="Center"
-                Command="{Binding StartStreamCommand}"
-                Content="Start" />
-			<ToggleButton
-                Margin="3"
-                HorizontalAlignment="Center"
-                Command="{Binding ToggleRecordingCommand}"
-                Content="Record"
-                IsChecked="{Binding IsRecordingStarted}" />
-			<TextBlock
-                Margin="3"
-                HorizontalAlignment="Center"
-                Text="{Binding RecordingTime}" />
-			<TextBox
-                Margin="3"
-                HorizontalAlignment="Center"
-                Text="{Binding PacketSize}"
-                ToolTip.Tip="Packet Size" />
-		</StackPanel>
+  <DockPanel>
+    <!-- Connection bar -->
+    <Border DockPanel.Dock="Top" Padding="8" BorderThickness="0,0,0,1" BorderBrush="{actipro:ThemeResource Container2BorderBrush}">
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <ComboBox ItemsSource="{Binding Cameras}" SelectedItem="{Binding SelectedCamera}" MinWidth="260" PlaceholderText="Cameras found">
+          <ComboBox.ItemTemplate>
+            <DataTemplate DataType="models:CameraInformation">
+              <TextBlock>
+                <Run Text="{Binding Model}" />
+                <Run Text=" " />
+                <Run Text="{Binding IP}" />
+              </TextBlock>
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+        <Button Content="Discover" Command="{Binding DiscoverCommand}" />
+        <TextBox Text="{Binding CameraIp}" Watermark="Camera IP" MinWidth="130" />
+        <NumericUpDown Value="{Binding GvcpPort}" Minimum="1" Maximum="65535" FormatString="0" MinWidth="110" ToolTip.Tip="GVCP port (3956, or the simulator port)" />
+        <Button Content="Connect" Command="{Binding ConnectCommand}" />
+        <Separator Width="1" Height="24" />
+        <NumericUpDown Value="{Binding PacketSize}" Minimum="0" Maximum="16000" Increment="4" FormatString="0" MinWidth="120"
+                       ToolTip.Tip="Packet size (0: from the network MTU)" />
+        <NumericUpDown Value="{Binding ReceiveThreads}" Minimum="1" Maximum="8" FormatString="0" MinWidth="90" ToolTip.Tip="Receive threads" />
+        <CheckBox Content="Resend" IsChecked="{Binding IsPacketResendEnabled}" ToolTip.Tip="Ask lost packets again" />
+        <Button Classes="accent" Command="{Binding ToggleStreamCommand}" MinWidth="80">
+          <Panel>
+            <TextBlock Text="Start" IsVisible="{Binding !IsStreaming}" />
+            <TextBlock Text="Stop" IsVisible="{Binding IsStreaming}" />
+          </Panel>
+        </Button>
+        <ToggleButton Content="Record" IsChecked="{Binding IsRecording, Mode=OneWay}" Command="{Binding ToggleRecordingCommand}" IsEnabled="{Binding IsStreaming}" />
+        <Button Content="Snapshot" Command="{Binding SaveSnapshotCommand}" />
+        <ToggleButton Content="Features" IsChecked="{Binding IsDeviceControlVisible}" />
+        <actipro:ToggleThemeButton />
+      </StackPanel>
+    </Border>
 
-		<Border
-            Grid.Row="1"
-            Grid.Column="1"
-            Margin="5"
-            BorderThickness="1">
-			<Image
-                HorizontalAlignment="Center"
-                VerticalAlignment="Center"
-                Source="{Binding Image}" />
-		</Border>
-		<StackPanel
-            Grid.Row="2"
-            Grid.Column="1"
-            HorizontalAlignment="Center"
-            VerticalAlignment="Bottom"
-            Orientation="Horizontal"
-            Spacing="5">
-			<TextBlock Text="{Binding Fps}" />
-			<TextBlock Text="{Binding TotalFrames}" />
-			<TextBlock Text="{Binding LossCount}" />
-		</StackPanel>
-	</Grid>
+    <!-- Status bar -->
+    <Border DockPanel.Dock="Bottom" Padding="8,4" BorderThickness="0,1,0,0" BorderBrush="{actipro:ThemeResource Container2BorderBrush}">
+      <Grid ColumnDefinitions="*,Auto,Auto">
+        <TextBlock Text="{Binding Status}" TextTrimming="CharacterEllipsis" />
+        <TextBlock Grid.Column="1" Text="{Binding Statistics}" Margin="16,0" />
+        <TextBlock Grid.Column="2" Text="{Binding #Viewer.PositionText}" MinWidth="220" FontFamily="monospace" />
+      </Grid>
+    </Border>
+
+    <Grid ColumnDefinitions="*,Auto,560">
+      <!-- Image with its zoom tools -->
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="4" Margin="8,6">
+          <Button Content="Zoom in" Command="{Binding #Viewer.ZoomInCommand}" ToolTip.Tip="Zoom in (+, mouse wheel)" />
+          <Button Content="Zoom out" Command="{Binding #Viewer.ZoomOutCommand}" ToolTip.Tip="Zoom out (-, mouse wheel)" />
+          <Button Content="Fit" Command="{Binding #Viewer.ZoomToFitCommand}" ToolTip.Tip="Zoom to fit (0, double click)" />
+          <Button Content="1:1" Command="{Binding #Viewer.ActualSizeCommand}" ToolTip.Tip="Actual size (1)" />
+          <TextBlock VerticalAlignment="Center" Margin="12,0" Opacity="0.7" Text="Drag to pan, wheel to zoom at the mouse" />
+        </StackPanel>
+        <controls:ImageViewer x:Name="Viewer" Source="{Binding Image}" PixelValueProvider="{Binding PixelValueProvider}" Background="#202020" />
+      </DockPanel>
+
+      <GridSplitter Grid.Column="1" Width="4" IsVisible="{Binding IsDeviceControlVisible}" />
+      <dc:DeviceControlView Grid.Column="2" DataContext="{Binding DeviceControl}" Margin="8" IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsDeviceControlVisible}" />
+    </Grid>
+  </DockPanel>
 </Window>
