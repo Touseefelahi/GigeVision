@@ -27,7 +27,8 @@ GigE Vision implementation in C#: GVCP (control), GVSP (streaming) and GenICam (
     var camera = new Camera(gvcp);
     camera.FrameReady += (sender, raw) => { /* raw bytes of one frame, copy them if you keep them */ };
     // or, with all the frame details (block id, pixel format, missing packets...):
-    // ((StreamReceiverBase)camera.StreamReceiver).FrameReceived += (s, frame) => { ... };
+    // var receiver = new StreamReceiverBufferswap(); receiver.FrameReceived += (s, frame) => { ... };
+    // camera.StreamReceiver = receiver;
     bool started = await camera.StartStreamAsync();   // packet size from the network MTU, resend on when the camera supports it
     ...
     await camera.StopStream();                         // AcquisitionStop, releases the camera
