@@ -377,7 +377,7 @@ namespace GigeVision.Core.Services
             {
                 IsLoadingXml = true;
                 if (!ValidateIp(cameraIp)) throw new InvalidIpException();
-                await LoadXmlAsync(cameraIp, force: true).ConfigureAwait(false);
+                await LoadXmlAsync(cameraIp, force: true, readAllCategories: true).ConfigureAwait(false);
                 if (CategoryDictionary?.Count > 0)
                 {
                     RegistersDictionary = new Dictionary<string, (IPValue, IRegister)>();
@@ -989,9 +989,9 @@ namespace GigeVision.Core.Services
             return new MemoryStream(TrimTrailingZeros(fileData));
         }
 
-        private async Task LoadXmlAsync(string ip, bool force)
+        private async Task LoadXmlAsync(string ip, bool force, bool readAllCategories = false)
         {
-            if (!force && xmlHelper != null && xmlLoadedForIp == ip)
+            if (!force && xmlHelper != null && xmlLoadedForIp == ip && (!readAllCategories || CategoryDictionary?.Count > 0))
             {
                 return;
             }
@@ -1001,7 +1001,7 @@ namespace GigeVision.Core.Services
                 xml.Load(stream);
             }
             var helper = new XmlHelper(xml, new GenPort(this));
-            await helper.LoadUp().ConfigureAwait(false);
+            await helper.LoadUp(readAllCategories).ConfigureAwait(false);
             xmlHelper = helper;
             xmlLoadedForIp = ip;
             CategoryDictionary = helper.CategoryDictionary;

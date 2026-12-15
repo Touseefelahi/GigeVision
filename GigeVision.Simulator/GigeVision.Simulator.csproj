@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Description>Software GigE Vision camera (GVCP + GVSP) for tests and demos. Independent from GigeVision.Core on purpose, so it checks the library against the protocol and not against itself.</Description>
+    <Version>1.0.0</Version>
+    <IsPackable>true</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+</Project>

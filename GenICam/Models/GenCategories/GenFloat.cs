@@ -178,7 +178,7 @@ namespace GenICam
         {
             if (PMax is not null)
             {
-                return (long)(await PMax.GetValueAsync());
+                return await ReadDoubleAsync(PMax).ConfigureAwait(false) ?? Max;
             }
 
             return Max;
@@ -190,7 +190,7 @@ namespace GenICam
         {
             if (PMin is not null)
             {
-                return (long)(await PMin.GetValueAsync());
+                return await ReadDoubleAsync(PMin).ConfigureAwait(false) ?? Min;
             }
 
             return Min;
@@ -206,7 +206,7 @@ namespace GenICam
         /// <exception cref="NotImplementedException">Not yet implemented.</exception>
         public string GetUnit()
         {
-            throw new NotImplementedException();
+            return Unit;
         }
 
         /// <inheritdoc/>
@@ -214,8 +214,8 @@ namespace GenICam
         {
             if (PValue is not null)
             {
-                    Value = (long)(await PValue.GetValueAsync());
-                    return (long)Value;
+                    var value = await GetFloatValueAsync().ConfigureAwait(false);
+                    return value is double d ? (long)Math.Round(d) : null;
             }
 
             throw new GenICamException(message: $"Unable to set the value, missing register reference", new MissingFieldException());
@@ -224,12 +224,7 @@ namespace GenICam
         /// <inheritdoc/>
         public async Task<IReplyPacket> SetValueAsync(long value)
         {
-            if (PValue is IPValue pValue)
-            {
-                return await pValue.SetValueAsync(value);
-            }
-
-            throw new GenICamException(message: $"Unable to set the value, missing register reference", new MissingFieldException());
+            return await SetFloatValueAsync(value).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -254,42 +249,97 @@ namespace GenICam
         /// <exception cref="NotImplementedException">Not yet implemented.</exception>
         Task<double?> IFloat.GetValueAsync()
         {
-            throw new NotImplementedException();
+            return GetFloatValueAsync();
+        }
+
+        /// <summary>
+        /// Reads the value as a floating point number (FloatReg, nested Float or integer based nodes)
+        /// </summary>
+        /// <returns>The value, null when it could not be read.</returns>
+        public async Task<double?> GetFloatValueAsync()
+        {
+            if (PValue is null)
+            {
+                throw new GenICamException(message: $"Unable to get the value, missing register reference", new MissingFieldException());
+            }
+
+            var value = await ReadDoubleAsync(PValue).ConfigureAwait(false);
+            if (value is double d)
+            {
+                Value = d;
+            }
+
+            return value;
+        }
+
+        /// <summary>
+        /// Writes a floating point value
+        /// </summary>
+        /// <param name="value">The value.</param>
+        /// <returns>The reply of the device.</returns>
+        public async Task<IReplyPacket> SetFloatValueAsync(double value)
+        {
+            switch (PValue)
+            {
+                case GenFloatReg floatReg:
+                    return await floatReg.SetDoubleAsync(value).ConfigureAwait(false);
+                case GenFloat genFloat:
+                    return await genFloat.SetFloatValueAsync(value).ConfigureAwait(false);
+                case IPValue pValue:
+                    return await pValue.SetValueAsync((long)Math.Round(value)).ConfigureAwait(false);
+                default:
+                    throw new GenICamException(message: $"Unable to set the value, missing register reference", new MissingFieldException());
+            }
+        }
+
+        private static async Task<double?> ReadDoubleAsync(IPValue pValue)
+        {
+            switch (pValue)
+            {
+                case GenFloatReg floatReg:
+                    return await floatReg.GetDoubleAsync().ConfigureAwait(false);
+                case GenFloat genFloat:
+                    return await genFloat.GetFloatValueAsync().ConfigureAwait(false);
+                default:
+                    return await pValue.GetValueAsync().ConfigureAwait(false);
+            }
         }
 
         /// <inheritdoc/>
         /// <exception cref="NotImplementedException">Not yet implemented.</exception>
         public Task SetValueAsync(double value)
         {
-            throw new NotImplementedException();
+            return SetFloatValueAsync(value);
         }
 
         /// <inheritdoc/>
         /// <exception cref="NotImplementedException">Not yet implemented.</exception>
         long IFloat.GetDisplayPrecision()
         {
-            throw new NotImplementedException();
+            return DisplayPrecision;
         }
 
         /// <inheritdoc/>
         /// <exception cref="NotImplementedException">Not yet implemented.</exception>
         public Task ImposeMinAsync(long min)
         {
-            throw new NotImplementedException();
+            ImposeMin(min);
+            return Task.CompletedTask;
         }
 
         /// <inheritdoc/>
         /// <exception cref="NotImplementedException">Not yet implemented.</exception>
         public Task ImposeMaxAsync(long max)
         {
-            throw new NotImplementedException();
+            ImposeMax(max);
+            return Task.CompletedTask;
         }
 
         private async void ExecuteSetValueCommand(object value)
         {
             try
             {
-                await SetValueAsync((double)value);
+                await SetFloatValueAsync(Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture));
                 ExecuteGetValueCommand();
             }
             catch (Exception ex)
@@ -302,7 +352,7 @@ namespace GenICam
         {
             try
             {
-                Value = (long)await GetValueAsync();
+                await GetFloatValueAsync();
                 RaisePropertyChanged(nameof(Value));
             }
             catch (Exception ex)

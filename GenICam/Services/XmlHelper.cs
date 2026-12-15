@@ -375,15 +375,15 @@ namespace GenICam
                     switch (node.Name)
                     {
                         case NodeValue:
-                            _ = double.TryParse(node.InnerText, out value);
+                            _ = double.TryParse(node.InnerText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value);
                             break;
 
                         case NodeMin:
-                            _ = double.TryParse(node.InnerText, out min);
+                            _ = double.TryParse(node.InnerText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out min);
                             break;
 
                         case NodeMax:
-                            _ = double.TryParse(node.InnerText, out max);
+                            _ = double.TryParse(node.InnerText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out max);
                             break;
 
                         case NodePMin:
@@ -828,8 +828,10 @@ namespace GenICam
 
                 switch (xmlNode.Name)
                 {
-                    case nameof(RegisterType.IntReg):
                     case nameof(RegisterType.FloatReg):
+                        return new GenFloatReg(genRegister.address, genRegister.length, genRegister.accessMode, genRegister.pAddress, GenPort);
+
+                    case nameof(RegisterType.IntReg):
                         return new GenIntReg(genRegister.address, genRegister.length, genRegister.accessMode, null, genRegister.pAddress, GenPort);
 
                     case nameof(RegisterType.IntConverter):

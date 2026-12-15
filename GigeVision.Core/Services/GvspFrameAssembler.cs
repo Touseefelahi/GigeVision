@@ -74,6 +74,12 @@ namespace GigeVision.Core.Services
         public int FrameTimeoutMilliseconds { get; set; } = 500;
 
         /// <summary>
+        /// Time to wait after the trailer for data packets still being handled by other receive threads
+        /// before asking them again or closing the block
+        /// </summary>
+        public int TrailerGraceMilliseconds { get; set; } = 2;
+
+        /// <summary>
         /// Called with (block id, first packet id, last packet id, extended id) to ask packets again
         /// </summary>
         public Action<ulong, uint, uint, bool>? ResendRequested { get; set; }
@@ -95,7 +101,16 @@ namespace GigeVision.Core.Services
         public bool IsExtendedId { get; private set; }
 
         /// <summary>Payload bytes per data packet (learned)</summary>
-        public int PayloadSizePerPacket => learnedPayloadSize > 0 ? learnedPayloadSize : ConfiguredPayloadSize(IsExtendedId);
+        public int PayloadSizePerPacket
+        {
+            get
+            {
+                // The configured size is exact (read back from the device), so use it even before a full packet came:
+                // the first packet seen can be the short last one when packets arrive out of order.
+                int configured = ConfiguredPayloadSize(IsExtendedId);
+                return configured > 0 && learnedPayloadSize <= configured ? configured : learnedPayloadSize;
+            }
+        }
 
         /// <summary>Statistics</summary>
         public long PacketsReceived;
@@ -211,14 +226,19 @@ namespace GigeVision.Core.Services
                         Close(slot, ref callbacks);
                         continue;
                     }
+                    if (slot.HasTrailer)
+                    {
+                        Evaluate(slot, now, ref callbacks);
+                        if (slot.Active && PacketResendEnabled && slot.ResendRounds >= MaxResendRounds && now >= slot.ResendDeadline)
+                        {
+                            Close(slot, ref callbacks);
+                        }
+                        continue;
+                    }
                     if (PacketResendEnabled && slot.ResendRounds < MaxResendRounds && now >= slot.ResendDeadline && idle >= ResendTimeoutMilliseconds)
                     {
                         // Nothing came for a while: the end of the block (or the trailer) is lost
                         RequestMissing(slot, now, ref callbacks, includeTail: true);
-                    }
-                    else if (!PacketResendEnabled && slot.HasTrailer)
-                    {
-                        Close(slot, ref callbacks);
                     }
                     else if (PacketResendEnabled && slot.ResendRounds >= MaxResendRounds && now >= slot.ResendDeadline)
                     {
@@ -405,6 +425,9 @@ namespace GigeVision.Core.Services
             }
             if (slot.HasTrailer && slot.Expected >= 0 && slot.Received < slot.Expected)
             {
+                // With several receive threads the trailer can be handled a moment before the last data packets
+                if (slot.TrailerTicks == 0) slot.TrailerTicks = now;
+                if (ElapsedMs(slot.TrailerTicks, now) < TrailerGraceMilliseconds) return;
                 if (PacketResendEnabled && slot.ResendRounds < MaxResendRounds)
                 {
                     if (now >= slot.ResendDeadline)
@@ -579,6 +602,7 @@ namespace GigeVision.Core.Services
             public long ResendDeadline;
             public int ResendRounds;
             public int Resent;
+            public long TrailerTicks;
 
             public bool TrySetReceived(uint packetId)
             {
@@ -616,6 +640,7 @@ namespace GigeVision.Core.Services
                 Info = default;
                 ResendRounds = 0;
                 Resent = 0;
+                TrailerTicks = 0;
             }
         }
     }
