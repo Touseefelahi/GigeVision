@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 
 namespace GigeVision.Core.Services
 {
+    [System.Obsolete("Experimental receiver kept for reference. Use StreamReceiverBufferswap or StreamReceiverParallel")]
     public class CameraStreamReceiverPipeline : StreamReceiverBase
     {
         private int packetId = 0;

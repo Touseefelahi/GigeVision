@@ -1,9 +1,11 @@
-﻿namespace GigeVision.Core.Enums
+namespace GigeVision.Core.Enums
 {
     public enum UpdateType
     {
         FrameLoss,
         StreamStopped,
         ConnectionIssue,
+        PacketResend,
+        Information,
     }
 }

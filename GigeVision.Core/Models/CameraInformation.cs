@@ -1,4 +1,4 @@
-﻿using GigeVision.Core.Enums;
+using GigeVision.Core.Enums;
 
 namespace GigeVision.Core.Models
 {
@@ -106,6 +106,26 @@ namespace GigeVision.Core.Models
         /// Device Version
         /// </summary>
         public string Version { get; set; }
+
+        /// <summary>
+        /// Subnet mask of the device
+        /// </summary>
+        public string SubnetMask { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Default gateway of the device
+        /// </summary>
+        public string Gateway { get; set; } = string.Empty;
+
+        /// <summary>
+        /// GVCP port the device answered from (3956 for real devices)
+        /// </summary>
+        public int Port { get; set; } = 3956;
+
+        /// <summary>
+        /// GigE Vision specification version reported by the device (major.minor)
+        /// </summary>
+        public string SpecVersion { get; set; } = string.Empty;
 
         public override string ToString()
         {

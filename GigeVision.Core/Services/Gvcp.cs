@@ -2,53 +2,63 @@
 using GigeVision.Core.Enums;
 using GigeVision.Core.Exceptions;
 using GigeVision.Core.Interfaces;
+using GigeVision.Core.Models;
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
-using GigeVision.Core.Models;
 using Converter = GigeVision.Core.Models.Converter;
 
 namespace GigeVision.Core.Services
 {
     /// <summary>
-    /// Max GVCP payload = 540 bytes and must be multiple of 32
+    /// GigE Vision Control Protocol (GVCP) client.
+    /// <para>
+    /// All traffic to <see cref="CameraIp"/> goes through one control channel (one UDP socket) so the device
+    /// always sees the same source port, which is what identifies the controlling application.
+    /// Commands are serialized, acknowledges are matched by request id, lost packets are retried
+    /// and PENDING_ACK is honoured.
+    /// </para>
     /// </summary>
-    public class Gvcp : IGvcp
+    public class Gvcp : IGvcp, IDisposable
     {
-        private List<CameraInformation> cameraInfoList;
+        private const uint CcpControlAccess = 0x2;
+        private static readonly HttpClient httpClient = new() { Timeout = TimeSpan.FromSeconds(10) };
+
+        private readonly object channelLock = new();
         private string cameraIP = "";
-
-        private ushort gvcpRequestID = 1;
-
-        private bool isHeartBeatThreadRunning;
-
-        private XmlHelper xmlHelper;
+        private GvcpChannel? controlChannel;
+        private CancellationTokenSource? heartbeatCts;
+        private Task? heartbeatTask;
+        private bool isInControl;
+        private int portGvcp = 3956;
+        private XmlHelper? xmlHelper;
+        private string? xmlLoadedForIp;
 
         /// <summary>
-        /// Gvcp constructor, initializes camera IP, and try to get register values
+        /// Gvcp constructor, initializes camera IP
         /// </summary>
-        /// <param name="ip"></param>
-        public Gvcp(string ip)
+        public Gvcp(string ip) : this()
         {
             CameraIp = ip;
         }
-        
+
         /// <summary>
-        /// Gvcp constructor, initializes camera IP and socket timeout, and try to get register values
+        /// Gvcp constructor, initializes camera IP and socket timeout
         /// </summary>
-        /// <param name="ip"></param>
-        /// <param name="socketReadTimeoutInMilliseconds"></param>
-        public Gvcp(string ip, int socketReadTimeoutInMilliseconds)
+        public Gvcp(string ip, int socketReadTimeoutInMilliseconds) : this()
         {
-            CameraIp = ip;
             ReceiveTimeoutInMilliseconds = socketReadTimeoutInMilliseconds;
+            CameraIp = ip;
         }
 
         /// <summary>
@@ -58,163 +68,185 @@ namespace GigeVision.Core.Services
         {
             ReceiveTimeoutInMilliseconds = 1000;
         }
-        
+
         /// <summary>
-        /// The socket read timeout in milliseconds. Set -1 for infinite timeout
+        /// Time to wait for one acknowledge in milliseconds (each command is retried <see cref="CommandRetries"/> times)
         /// </summary>
         public int ReceiveTimeoutInMilliseconds { get; set; }
 
         /// <summary>
-        /// Camera IP, whenever changed, library tries to get latest register values
+        /// How many times a command is sent again when no acknowledge arrives
+        /// </summary>
+        public int CommandRetries { get; set; } = 2;
+
+        /// <summary>
+        /// Heartbeat timeout written to the device when control is taken with keep alive
+        /// </summary>
+        public int HeartbeatTimeoutInMilliseconds { get; set; } = 5000;
+
+        /// <summary>
+        /// Camera IP, whenever changed, library reconnects
         /// </summary>
         public string CameraIp
         {
             get => cameraIP;
             set
             {
-                if (ValidateIp(value))
+                if (ValidateIp(value) && value != cameraIP)
                 {
-                    if (value != cameraIP)
-                    {
-                        cameraIP = value;
-                        Reconnect();
-                        CameraIpChanged?.Invoke(null, null);
-                    }
+                    cameraIP = value;
+                    Reconnect();
+                    CameraIpChanged?.Invoke(this, EventArgs.Empty);
                 }
             }
         }
 
         /// <summary>
-        /// Event fired whenever camera IP changed: used to get registers
+        /// Event fired whenever camera IP changed
         /// </summary>
-        public EventHandler CameraIpChanged { get; set; }
-
-        public List<ICategory> CategoryDictionary { get; private set; }
+        public EventHandler CameraIpChanged { get; set; } = null!;
 
         /// <summary>
-        /// Control socket
+        /// Raised when the heartbeat finds that the device released control (heartbeat timeout, other application...)
         /// </summary>
-        public UdpClient ControlSocket { get; private set; }
+        public EventHandler? ControlLost { get; set; }
+
+        public List<ICategory> CategoryDictionary { get; private set; } = null!;
 
         /// <summary>
-        /// It can be for any thing, to update fps to check devices
+        /// Control socket (null until <see cref="CameraIp"/> is set)
         /// </summary>
-        public EventHandler ElapsedOneSecond { get; set; }
+        public UdpClient ControlSocket => controlChannel?.Client!;
 
-        public bool IsKeepingAlive { get; set; }
+        /// <summary>
+        /// Fired every second while the heartbeat is running (keep alive)
+        /// </summary>
+        public EventHandler ElapsedOneSecond { get; set; } = null!;
+
+        /// <summary>
+        /// True while the heartbeat keeps the control. Set false to stop it.
+        /// </summary>
+        public bool IsKeepingAlive
+        {
+            get => heartbeatTask != null && !heartbeatTask.IsCompleted;
+            set
+            {
+                if (!value)
+                {
+                    StopHeartbeat();
+                }
+            }
+        }
+
+        /// <summary>
+        /// True when this application holds the control privilege
+        /// </summary>
+        public bool IsInControl => isInControl;
 
         public bool IsLoadingXml { get; private set; }
 
         public bool IsXmlFileLoaded { get; private set; }
 
         /// <summary>
-        /// Controlling port of GVCP
+        /// Local port of the control socket
         /// </summary>
-        public int PortControl { get; set; }
+        public int PortControl => (controlChannel?.Client.Client.LocalEndPoint as IPEndPoint)?.Port ?? 0;
 
         /// <summary>
-        /// GVCP Port
+        /// GVCP port of the device (3956 by the standard). Change it only for simulators or NAT setups.
         /// </summary>
-        public int PortGvcp { get => 3956; }
+        public int PortGvcp
+        {
+            get => portGvcp;
+            set
+            {
+                if (portGvcp != value)
+                {
+                    portGvcp = value;
+                    if (!string.IsNullOrEmpty(cameraIP))
+                    {
+                        Reconnect();
+                    }
+                }
+            }
+        }
+
+        public Dictionary<string, (IPValue, IRegister)> RegistersDictionary { get; set; } = null!;
 
         /// <summary>
-        /// If true, heartbeat command will be sent to the devices after regular interval
+        /// GVCP capabilities of the current device (read on demand, see <see cref="ReadCapabilitiesAsync"/>)
         /// </summary>
+        public GvcpCapability Capabilities { get; private set; }
 
         #region Status Commands
-
-        public Dictionary<string, (IPValue, IRegister)> RegistersDictionary { get; set; }
 
         /// <summary>
         /// Check camera status
         /// </summary>
-        /// <param name="ip">IP Camera</param>
-        /// <returns>Camera Status: Available/InControl or Unavailable</returns>
         public async Task<CameraStatus> CheckCameraStatusAsync(string ip)
         {
-            if (ValidateIp(ip))
-            {
-                var cameraStatusPacket = await ReadRegisterAsync(ip, GvcpRegister.GevCCP).ConfigureAwait(false);
-                return cameraStatusPacket.RegisterValue switch
-                {
-                    0 => CameraStatus.Available,
-                    2 => CameraStatus.InControl,
-                    _ => CameraStatus.UnAvailable,
-                };
-            }
-            else
+            if (!ValidateIp(ip))
             {
                 return CameraStatus.UnAvailable;
             }
+            var reply = await ReadRegisterAsync(ip, GvcpRegister.GevCCP).ConfigureAwait(false);
+            if (!reply.IsSuccess)
+            {
+                return CameraStatus.UnAvailable;
+            }
+            if ((reply.RegisterValue & 0x3) == 0)
+            {
+                return CameraStatus.Available;
+            }
+            return ip == cameraIP && isInControl ? CameraStatus.InControl : CameraStatus.UnAvailable;
         }
 
         /// <summary>
         /// Check camera status
         /// </summary>
-        /// <returns>Camera Status: Available/InControl or Unavailable</returns>
         public async Task<CameraStatus> CheckCameraStatusAsync()
         {
             return await CheckCameraStatusAsync(CameraIp).ConfigureAwait(false);
         }
 
         /// <summary>
+        /// Reads the GVCP capability register of the current camera
+        /// </summary>
+        public async Task<GvcpCapability> ReadCapabilitiesAsync()
+        {
+            var reply = await ReadRegisterAsync(GvcpRegister.GvcpCapability).ConfigureAwait(false);
+            Capabilities = reply.IsSuccess ? (GvcpCapability)reply.RegisterValue : GvcpCapability.None;
+            return Capabilities;
+        }
+
+        /// <summary>
+        /// Forces the IP of camera to be changed to the given IP (gateway 0.0.0.0)
+        /// </summary>
+        public Task<bool> ForceIPAsync(byte[] macAddress, string iPToSet, string netmask)
+        {
+            return ForceIPAsync(macAddress, iPToSet, netmask, "0.0.0.0");
+        }
+
+        /// <summary>
         /// Forces the IP of camera to be changed to the given IP
         /// </summary>
-        /// <param name="macAddress">MAC address of the camera</param>
-        /// <param name="iPToSet">IP of camera that needs to be set</param>
-        /// <returns>Success Status</returns>
-        public async Task<bool> ForceIPAsync(byte[] macAddress, string iPToSet, string netmask)
+        public async Task<bool> ForceIPAsync(byte[] macAddress, string iPToSet, string netmask, string gateway, string networkIP = "")
         {
-            var forceIpCommand = new byte[64];
-
-            var forceIPCommandHeader = new byte[] { 0x42, 0x01, 0x00, 0x04 };
-            Array.Copy(forceIPCommandHeader, 0, forceIpCommand, 0, forceIPCommandHeader.Length);//4bytes, TotalLength=4
-
-            var packetSize = BitConverter.GetBytes((short)(56));
-            Array.Reverse(packetSize, 0, 2);
-            Array.Copy(packetSize, 0, forceIpCommand, 4, packetSize.Length);//2bytes, TotalLength=6
-
-            int packetId = 12;
-            var packetIdBytes = BitConverter.GetBytes((short)(packetId));
-            Array.Reverse(packetIdBytes, 0, 2);
-            Array.Copy(packetIdBytes, 0, forceIpCommand, 6, packetIdBytes.Length);//2bytes, TotalLength=8
-
-            Array.Copy(macAddress, 0, forceIpCommand, 10, macAddress.Length);//6bytes, TotalLength = (2 Reserved bytes) + (6 bytes Mac Address) + (12 reserved bytes) = 28
-            var ipBytes = BitConverter.GetBytes(Converter.ConvertIpToNumber(iPToSet));
-            Array.Reverse(ipBytes, 0, 4);
-            Array.Copy(ipBytes, 0, forceIpCommand, 28, 4);//4bytes, TotalLength= 32 + (12 reserved bytes) = 44
-
-            var maskBytes = BitConverter.GetBytes(Converter.ConvertIpToNumber(netmask));
-            Array.Reverse(maskBytes, 0, 4);
-            Array.Copy(maskBytes, 0, forceIpCommand, 44, 4);//4bytes, TotalLength= 48 + (12 reserved bytes) = 60
-
-            var gateWayBytes = new byte[4];
-            Array.Copy(ipBytes, 0, gateWayBytes, 0, 4);
-            gateWayBytes[3] = 0x01;
-            Array.Copy(gateWayBytes, 0, forceIpCommand, 60, 4);//4bytes, TotalLength= 64
-
-            var broadCast = SendBroadCastPacket(forceIpCommand, ParseReply);
+            var command = GvcpCommand.ForceIp(macAddress, Converter.IpToNumber(iPToSet), Converter.IpToNumber(netmask), Converter.IpToNumber(gateway));
             bool status = false;
-            void ParseReply(IPEndPoint endPoint, byte[] data)
+            await SendBroadCastPacket(command.CommandBytes, (endPoint, data) =>
             {
-                if (data?.Length > 5)
+                if (data.Length >= 8 && data[0] == 0 && data[1] == 0 && data[3] == (byte)GvcpCommandType.ForceIpAck)
                 {
-                    if (data[3] == 0x05 && data[0] == 0 && data[1] == 0) //ForceIp acknowledgment
-                    {
-                        status = true;
-                    }
+                    status = true;
                 }
-            }
-            await broadCast;
+            }, networkIP).ConfigureAwait(false);
             return status;
         }
 
         /// <summary>
         /// Forces the IP to the camera
         /// </summary>
-        /// <param name="macAddress">Mac Address of Camera</param>
-        /// <param name="iPToSet">IP to set</param>
-        /// <returns></returns>
         public async Task<bool> ForceIPAsync(string macAddress, string iPToSet, string netmask)
         {
             return await ForceIPAsync(Converter.HexStringToByteArray(macAddress), iPToSet, netmask).ConfigureAwait(false);
@@ -223,29 +255,60 @@ namespace GigeVision.Core.Services
         /// <summary>
         /// It will get all the devices from the network and then fires the event for updated list
         /// </summary>
-        /// <param name="listUpdated"></param>
         public async void GetAllGigeDevicesInNetworkAsnyc(Action<List<CameraInformation>> listUpdated, string networkIP = "")
         {
-            var list = await GetAllGigeDevicesInNetworkAsnyc().ConfigureAwait(false);
+            var list = await GetAllGigeDevicesInNetworkAsnyc(networkIP).ConfigureAwait(false);
             listUpdated?.Invoke(list);
         }
 
         /// <summary>
-        /// It will get all the devices from the network and returns the Camera list
+        /// Broadcast discovery on all interfaces (or on <paramref name="networkIP"/> only) and returns the camera list
         /// </summary>
         public async Task<List<CameraInformation>> GetAllGigeDevicesInNetworkAsnyc(string networkIP = "")
         {
-            cameraInfoList = new List<CameraInformation>();
-            GvcpCommand discovery = new(GvcpCommandType.Discovery);
-            var data = SendBroadCastPacket(discovery.CommandBytes, DiscoveryReception, networkIP);
-            await data;
-            return cameraInfoList;
+            var cameras = new List<CameraInformation>();
+            var discovery = GvcpCommand.Discovery();
+            await SendBroadCastPacket(discovery.CommandBytes, (localEndPoint, data, remote) =>
+            {
+                var camera = TryDecodeDiscoveryPacket(data);
+                if (camera == null) return;
+                camera.NetworkIP = localEndPoint.Address.ToString();
+                camera.Port = remote.Port;
+                lock (cameras)
+                {
+                    if (!cameras.Any(x => x.MAC == camera.MAC && x.IP == camera.IP))
+                    {
+                        cameras.Add(camera);
+                    }
+                }
+            }, networkIP).ConfigureAwait(false);
+            return cameras;
+        }
+
+        /// <summary>
+        /// Unicast discovery of one device. Works across routers and on loopback where broadcast does not.
+        /// </summary>
+        public async Task<CameraInformation?> DiscoverAsync(string ip, int port = 3956, int timeoutInMilliseconds = 500)
+        {
+            using var channel = new GvcpChannel(IPAddress.Parse(ip), port) { TimeoutMilliseconds = timeoutInMilliseconds, Retries = 1 };
+            var reply = await channel.TransactAsync(GvcpCommand.Discovery()).ConfigureAwait(false);
+            if (!reply.IsSuccess || reply.Reply.Count < 256)
+            {
+                return null;
+            }
+            var camera = TryDecodeDiscoveryPacket(reply.Reply.ToArray());
+            if (camera != null)
+            {
+                camera.Port = port;
+                camera.NetworkIP = (channel.Client.Client.LocalEndPoint as IPEndPoint)?.Address.ToString() ?? string.Empty;
+            }
+            return camera;
         }
 
         public async Task<(IPValue pValue, IRegister register)> GetRegister(string name)
         {
-            (IPValue pValue, IRegister register) tuple = new(null, null);
-            var category = await xmlHelper.GetRegisterByName(name);
+            (IPValue pValue, IRegister register) tuple = new(null!, null!);
+            var category = await GetRegisterCategory(name).ConfigureAwait(false);
             if (category == null)
             {
                 return tuple;
@@ -255,7 +318,7 @@ namespace GigeVision.Core.Services
             {
                 tuple.pValue = pValue;
             }
-            
+
             if (category.PValue is IRegister register)
             {
                 tuple.register = register;
@@ -263,69 +326,63 @@ namespace GigeVision.Core.Services
 
             return tuple;
         }
-        
+
         public async Task<ICategory> GetRegisterCategory(string name)
         {
-            return await xmlHelper.GetRegisterByName(name);
+            if (xmlHelper == null && ValidateIp(cameraIP))
+            {
+                await ReadXmlFileAsync(cameraIP).ConfigureAwait(false);
+            }
+            if (xmlHelper == null)
+            {
+                return null!;
+            }
+            return await xmlHelper.GetRegisterByName(name).ConfigureAwait(false);
         }
 
         /// <summary>
-        /// Leaves to control if in control
+        /// Leaves the control if in control
         /// </summary>
-        /// <returns>True if leaves the control</returns>
+        /// <returns>True if the control is released</returns>
         public async Task<bool> LeaveControl()
         {
-            IsKeepingAlive = false;
-            while (isHeartBeatThreadRunning)
+            StopHeartbeat();
+            if (heartbeatTask != null)
             {
-                await Task.Delay(100).ConfigureAwait(false);
-            }
-            int retryCount = 3;
-            GvcpReply reply;
-            do
-            {
-                reply = await WriteRegisterAsync(GvcpRegister.GevCCP, 0).ConfigureAwait(false);
-                if (--retryCount == 0)
+                try
                 {
-                    break;
+                    await heartbeatTask.ConfigureAwait(false);
                 }
+                catch
+                {
+                }
+                heartbeatTask = null;
             }
-            while (reply.Status != GvcpStatus.GEV_STATUS_SUCCESS);
-            return true;
+            if (!isInControl || controlChannel == null)
+            {
+                isInControl = false;
+                return true;
+            }
+            var reply = await controlChannel.TransactAsync(GvcpCommand.WriteRegisters(new[] { (uint)GvcpRegister.GevCCP }, new[] { 0u })).ConfigureAwait(false);
+            isInControl = false;
+            return reply.IsSuccess || reply.Status == GvcpStatus.GEV_STATUS_TIMEOUT;
         }
 
         /// <summary>
         /// Reads all register of camera
         /// </summary>
-        /// <param name="cameraIp">Camera IP</param>
-        /// <returns>Register dictionary</returns>
         public async Task ReadAllRegisterAddressFromCameraAsync(string cameraIp)
         {
             try
             {
                 IsLoadingXml = true;
-
                 if (!ValidateIp(cameraIp)) throw new InvalidIpException();
-
-                //loading the XML file
-                XmlDocument xml = new XmlDocument();
-                xml.Load(await GetXmlFileFromCamera(cameraIp).ConfigureAwait(false));
-                var xmlHelper = new XmlHelper(xml, new GenPort(this));
-                await xmlHelper.LoadUp();
-                CategoryDictionary = xmlHelper.CategoryDictionary;
-
-                if (xmlHelper.CategoryDictionary != null)
+                await LoadXmlAsync(cameraIp, force: true).ConfigureAwait(false);
+                if (CategoryDictionary?.Count > 0)
                 {
-                    if (xmlHelper.CategoryDictionary.Count > 0)
-                    {
-                        RegistersDictionary = new Dictionary<string, (IPValue, IRegister)>();
-                        await ReadAllRegisters(CategoryDictionary);
-                    }
-                };
-            }
-            catch (Exception ex)
-            {
-                throw ex;
+                    RegistersDictionary = new Dictionary<string, (IPValue, IRegister)>();
+                    await ReadAllRegisters(CategoryDictionary).ConfigureAwait(false);
+                }
             }
             finally
             {
@@ -336,31 +393,63 @@ namespace GigeVision.Core.Services
         /// <summary>
         /// Reads all register of camera
         /// </summary>
-        /// <returns>Register dictionary</returns>
         public async Task ReadAllRegisterAddressFromCameraAsync()
         {
-            await ReadAllRegisterAddressFromCameraAsync(CameraIp);
+            await ReadAllRegisterAddressFromCameraAsync(CameraIp).ConfigureAwait(false);
         }
 
         public async Task ReadAllRegisterAddressFromCameraAsync(IGvcp gvcp)
         {
-            await ReadAllRegisterAddressFromCameraAsync(gvcp.CameraIp);
+            await ReadAllRegisterAddressFromCameraAsync(gvcp.CameraIp).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Reads device memory. Large reads are split in 512 byte READMEM commands. The count does not need to be a multiple of 4.
+        /// </summary>
+        public async Task<GvcpReply> ReadMemoryAsync(string ip, uint address, int count)
+        {
+            if (!ValidateIp(ip))
+            {
+                return new GvcpReply() { Error = "IP is not valid", Status = GvcpStatus.GEV_STATUS_INVALID_PARAMETER };
+            }
+            var data = new byte[count];
+            GvcpReply lastReply = new();
+            int offset = 0;
+            await UseChannelAsync(ip, async channel =>
+            {
+                while (offset < count)
+                {
+                    int chunk = Math.Min(GvcpCommand.MaxMemoryChunk, count - offset);
+                    lastReply = await channel.TransactAsync(GvcpCommand.ReadMemory(address + (uint)offset, (ushort)chunk)).ConfigureAwait(false);
+                    if (!lastReply.IsSuccess || lastReply.MemoryValue == null)
+                    {
+                        return;
+                    }
+                    int copy = Math.Min(chunk, lastReply.MemoryValue.Length);
+                    Array.Copy(lastReply.MemoryValue, 0, data, offset, copy);
+                    if (copy < chunk)
+                    {
+                        lastReply.Status = GvcpStatus.GEV_STATUS_INVALID_ADDRESS;
+                        lastReply.Error = "Short READMEM acknowledge";
+                        return;
+                    }
+                    offset += chunk;
+                }
+            }).ConfigureAwait(false);
+            if (lastReply.IsSuccess)
+            {
+                lastReply.MemoryValue = data;
+                if (count >= 4)
+                {
+                    lastReply.RegisterValue = BinaryPrimitives.ReadUInt32BigEndian(data);
+                }
+            }
+            return lastReply;
         }
 
         public async Task<GvcpReply> ReadMemoryAsync(string ip, byte[] memoryAddress, ushort count)
         {
-            if (ValidateIp(ip))
-            {
-                GvcpCommand command = new(memoryAddress, GvcpCommandType.ReadMem, requestID: gvcpRequestID++, count: count);
-                using UdpClient socket = new();
-                socket.Client.ReceiveTimeout = ReceiveTimeoutInMilliseconds;
-                socket.Connect(ip, 3956);
-                return await SendGvcpCommand(socket, command).ConfigureAwait(false);
-            }
-            else
-            {
-                return new GvcpReply() { Error = "IP is not valid" };
-            }
+            return await ReadMemoryAsync(ip, AddressFromBytes(memoryAddress), count).ConfigureAwait(false);
         }
 
         public async Task<GvcpReply> ReadMemoryAsync(string memoryAddressOrKey, ushort count)
@@ -371,635 +460,571 @@ namespace GigeVision.Core.Services
         /// <summary>
         /// Read Register
         /// </summary>
-        /// <param name="ip"></param>
-        /// <param name="registerAddress"></param>
-        /// <returns>Command Reply</returns>
         public async Task<GvcpReply> ReadRegisterAsync(string ip, byte[] registerAddress)
         {
-            if (ValidateIp(ip))
+            if (!ValidateIp(ip))
             {
-                GvcpCommand command = new(registerAddress, GvcpCommandType.ReadReg, requestID: gvcpRequestID++);
-                using UdpClient socket = new();
-                socket.Client.ReceiveTimeout = 1000;
-                socket.Connect(ip, 3956);
-                return await SendGvcpCommand(socket, command).ConfigureAwait(false);
+                return new GvcpReply() { Error = "IP is not valid", Status = GvcpStatus.GEV_STATUS_INVALID_PARAMETER };
             }
-            else
-            {
-                return new GvcpReply() { Error = "IP is not valid" };
-            }
+            var addresses = AddressesFromBytes(registerAddress);
+            return await TransactAsync(ip, GvcpCommand.ReadRegisters(addresses)).ConfigureAwait(false);
         }
 
         /// <summary>
-        /// Read Register
+        /// Read one or more 32 bit registers
         /// </summary>
-        /// <returns>Command Reply</returns>
+        public async Task<GvcpReply> ReadRegistersAsync(params uint[] addresses)
+        {
+            return await TransactAsync(CameraIp, GvcpCommand.ReadRegisters(addresses)).ConfigureAwait(false);
+        }
+
         public async Task<GvcpReply> ReadRegisterAsync(GvcpRegister register)
         {
-            return await ReadRegisterAsync(Converter.RegisterStringToByteArray(register.ToString("X"))).ConfigureAwait(false);
+            return await ReadRegistersAsync((uint)register).ConfigureAwait(false);
         }
 
-        /// <summary>
-        /// Read Register
-        /// </summary>
-        /// <returns>Command Reply</returns>
         public async Task<GvcpReply> ReadRegisterAsync(string Ip, string registerAddress)
         {
             return await ReadRegisterAsync(Ip, Converter.RegisterStringToByteArray(registerAddress)).ConfigureAwait(false);
         }
 
-        /// <summary>
-        /// Read Register
-        /// </summary>
-        /// <returns>Command Reply</returns>
         public async Task<GvcpReply> ReadRegisterAsync(byte[] registerAddress)
         {
             return await ReadRegisterAsync(CameraIp, registerAddress).ConfigureAwait(false);
         }
 
-        /// <summary>
-        /// Read Register
-        /// </summary>
-        /// <returns>Command Reply</returns>
         public async Task<GvcpReply> ReadRegisterAsync(string registerAddressOrKey)
         {
             return await ReadRegisterAsync(CameraIp, Converter.RegisterStringToByteArray(registerAddressOrKey)).ConfigureAwait(false);
         }
 
-        /// <summary>
-        /// Read Register
-        /// </summary>
-        /// <returns>Command Reply</returns>
         public async Task<GvcpReply> ReadRegisterAsync(string Ip, string[] registerAddresses)
         {
             return await ReadRegisterAsync(Ip, Converter.RegisterStringsToByteArray(registerAddresses)).ConfigureAwait(false);
         }
 
-        /// <summary>
-        /// Read Register
-        /// </summary>
-        /// <returns>Command Reply</returns>
         public async Task<GvcpReply> ReadRegisterAsync(string[] registerAddresses)
         {
             return await ReadRegisterAsync(CameraIp, Converter.RegisterStringsToByteArray(registerAddresses)).ConfigureAwait(false);
         }
 
-        /// <summary>
-        /// Read Register
-        /// </summary>
-        /// <returns>Command Reply</returns>
         public async Task<GvcpReply> ReadRegisterAsync(string Ip, GvcpRegister register)
         {
-            return await ReadRegisterAsync(Ip, register.ToString("X")).ConfigureAwait(false);
+            if (!ValidateIp(Ip))
+            {
+                return new GvcpReply() { Error = "IP is not valid", Status = GvcpStatus.GEV_STATUS_INVALID_PARAMETER };
+            }
+            return await TransactAsync(Ip, GvcpCommand.ReadRegisters(new[] { (uint)register })).ConfigureAwait(false);
         }
 
-        public async Task<bool> ReadXmlFileAsync(string ip = null)
+        /// <summary>
+        /// Loads the GenICam XML of the camera (cached per IP, pass the IP again after a change of camera)
+        /// </summary>
+        public async Task<bool> ReadXmlFileAsync(string ip = null!)
         {
             if (string.IsNullOrEmpty(ip))
             {
                 ip = CameraIp;
             }
-            else
+            if (!ValidateIp(ip))
             {
-                if (ValidateIp(ip) is false)
-                {
-                    throw new InvalidIpException();
-                }
+                throw new InvalidIpException();
             }
-            XmlDocument xml = new XmlDocument();
-            xml.Load(await GetXmlFileFromCamera(ip).ConfigureAwait(false));
-            xmlHelper = new XmlHelper(xml, new GenPort(this));
             try
             {
-                await xmlHelper.LoadUp();
+                await LoadXmlAsync(ip, force: false).ConfigureAwait(false);
                 IsXmlFileLoaded = true;
+            }
+            catch (InvalidIpException)
+            {
+                throw;
             }
             catch (Exception)
             {
                 IsXmlFileLoaded = false;
+                xmlLoadedForIp = null;
             }
-
             return IsXmlFileLoaded;
         }
 
         /// <summary>
-        /// Takes control of the devices
+        /// Takes control of the device
         /// </summary>
-        /// <param name="KeepAlive">
-        /// If true thread will continuously send heartbeat command to keep the devices in control
-        /// </param>
+        /// <param name="KeepAlive">If true a heartbeat keeps the control alive until <see cref="LeaveControl"/></param>
         /// <returns>Control Status</returns>
         public async Task<bool> TakeControl(bool KeepAlive = true)
         {
-            bool controlStatus = false;
-            Reconnect();
-            if (await GetControlAsync(ControlSocket).ConfigureAwait(false))
+            var channel = EnsureControlChannel();
+            if (channel == null)
             {
-                controlStatus = true;
+                return false;
             }
-            else
+            if (!isInControl)
             {
-                return controlStatus;
-            }
-            if (KeepAlive)
-            {
-                GvcpReply reply;
-                int retryCount = 5;
-                do
+                var reply = await channel.TransactAsync(GvcpCommand.WriteRegisters(new[] { (uint)GvcpRegister.GevCCP }, new[] { CcpControlAccess })).ConfigureAwait(false);
+                if (!reply.IsSuccess)
                 {
-                    reply = await WriteRegisterAsync(GvcpRegister.HeartbeatTimeout, 10000).ConfigureAwait(false);
-                    if (--retryCount == 0)
-                    {
-                        break;
-                    }
+                    return false;
                 }
-                while (reply.Status != GvcpStatus.GEV_STATUS_SUCCESS);
-                IsKeepingAlive = true;
-                RunHeartbeatThread();
+                isInControl = true;
             }
-            return controlStatus;
+            if (KeepAlive && !IsKeepingAlive)
+            {
+                await channel.TransactAsync(GvcpCommand.WriteRegisters(new[] { (uint)GvcpRegister.HeartbeatTimeout }, new[] { (uint)HeartbeatTimeoutInMilliseconds })).ConfigureAwait(false);
+                StartHeartbeat(channel);
+            }
+            return true;
         }
 
         /// <summary>
-        /// Write Memory
+        /// Write Memory (one 32 bit value)
         /// </summary>
-        /// <returns>Command Status</returns>
         public async Task<GvcpReply> WriteMemoryAsync(string memoryAddress, uint valueToWrite)
         {
-            GvcpCommand gvcpCommand = new GvcpCommand(Converter.RegisterStringToByteArray(memoryAddress), GvcpCommandType.WriteMem, valueToWrite, gvcpRequestID++);
-            return await WriteMemory(ControlSocket, gvcpCommand).ConfigureAwait(false);
+            var data = new byte[4];
+            BinaryPrimitives.WriteUInt32BigEndian(data, valueToWrite);
+            return await WriteMemoryAsync(AddressFromBytes(Converter.RegisterStringToByteArray(memoryAddress)), data).ConfigureAwait(false);
         }
 
         /// <summary>
-        /// Write Register
+        /// Write Memory, any length (split in 512 byte WRITEMEM commands)
         /// </summary>
-        /// <returns>Command Status</returns>
-        public async Task<GvcpReply> WriteRegisterAsync(UdpClient socket, byte[] registerAddress, uint valueToWrite)
+        public async Task<GvcpReply> WriteMemoryAsync(uint address, byte[] data)
         {
-            GvcpCommand gvcpCommand = new GvcpCommand(registerAddress, GvcpCommandType.WriteReg, valueToWrite, gvcpRequestID++);
-            return await WriteRegister(socket, gvcpCommand).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// Write Register
-        /// </summary>
-        /// <returns>Command Status</returns>
-        public async Task<GvcpReply> WriteRegisterAsync(UdpClient socket, string registerAddress, uint valueToWrite)
-        {
-            GvcpCommand gvcpCommand = new GvcpCommand(Converter.RegisterStringToByteArray(registerAddress), GvcpCommandType.WriteReg, valueToWrite, gvcpRequestID++);
-            return await WriteRegister(socket, gvcpCommand).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// Write Register
-        /// </summary>
-        /// <returns>Command Status</returns>
-        public async Task<GvcpReply> WriteRegisterAsync(UdpClient socket, string[] registerAddress, uint[] valuesToWrite)
-        {
-            GvcpCommand gvcpCommand = new GvcpCommand(registerAddress, valuesToWrite, gvcpRequestID++);
-            return await WriteRegister(socket, gvcpCommand).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// Write Register
-        /// </summary>
-        /// <returns>Command Status</returns>
-        public async Task<GvcpReply> WriteRegisterAsync(UdpClient socket, GvcpRegister register, uint valueToWrite)
-        {
-            GvcpCommand gvcpCommand = new GvcpCommand(Converter.RegisterStringToByteArray(register.ToString("X")), GvcpCommandType.WriteReg, valueToWrite, gvcpRequestID++);
-            return await WriteRegister(socket, gvcpCommand).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// Write Register
-        /// </summary>
-        /// <returns>Command Status</returns>
-        public async Task<GvcpReply> WriteRegisterAsync(string Ip, byte[] registerAddress, uint valueToWrite)
-        {
-            UdpClient socket = new UdpClient(Ip, PortGvcp);
-            socket.Client.ReceiveTimeout = 1000;
-            if (await GetControlAsync(socket).ConfigureAwait(false))
+            GvcpReply reply = new();
+            for (int offset = 0; offset < data.Length || offset == 0; offset += GvcpCommand.MaxMemoryChunk)
             {
-                GvcpCommand gvcpCommand = new GvcpCommand(registerAddress, GvcpCommandType.WriteReg, valueToWrite, gvcpRequestID++);
-                return await WriteRegister(socket, gvcpCommand).ConfigureAwait(false);
+                int chunk = Math.Min(GvcpCommand.MaxMemoryChunk, data.Length - offset);
+                var bytes = data.AsSpan(offset, Math.Max(chunk, 0)).ToArray();
+                reply = await WriteWithControlAsync(() => GvcpCommand.WriteMemory(address + (uint)offset, bytes)).ConfigureAwait(false);
+                if (!reply.IsSuccess || data.Length == 0) break;
             }
-            else
-            {
-                return new GvcpReply() { Status = GvcpStatus.GEV_STATUS_ACCESS_DENIED };
-            }
-        }
-
-        /// <summary>
-        /// Write Register
-        /// </summary>
-        /// <returns>Command Status</returns>
-        public async Task<GvcpReply> WriteRegisterAsync(string Ip, string registerAddress, uint valueToWrite)
-        {
-            UdpClient socket = new UdpClient(Ip, PortGvcp);
-            socket.Client.ReceiveTimeout = 1000;
-            if (await GetControlAsync(socket).ConfigureAwait(false))
-            {
-                GvcpCommand gvcpCommand = new GvcpCommand(Converter.RegisterStringToByteArray(registerAddress), GvcpCommandType.WriteReg, valueToWrite, gvcpRequestID++);
-                return await WriteRegister(socket, gvcpCommand).ConfigureAwait(false);
-            }
-            else
-            {
-                return new GvcpReply() { Status = GvcpStatus.GEV_STATUS_ACCESS_DENIED };
-            }
-        }
-
-        /// <summary>
-        /// Write Register
-        /// </summary>
-        /// <returns>Command Status</returns>
-        public async Task<GvcpReply> WriteRegisterAsync(string Ip, string[] registerAddress, uint[] valuesToWrite)
-        {
-            // await Task.Delay(100).ConfigureAwait(false);
-            UdpClient socket = new UdpClient(Ip, PortGvcp);
-            socket.Client.ReceiveTimeout = 1000;
-            if (await GetControlAsync(socket).ConfigureAwait(false))
-            {
-                GvcpCommand gvcpCommand = new GvcpCommand(registerAddress, valuesToWrite, gvcpRequestID++);
-                return await WriteRegister(socket, gvcpCommand).ConfigureAwait(false);
-            }
-            else
-            {
-                return new GvcpReply() { Status = GvcpStatus.GEV_STATUS_ACCESS_DENIED };
-            }
-        }
-
-        /// <summary>
-        /// Write Register
-        /// </summary>
-        /// <returns>Command Status</returns>
-        public async Task<GvcpReply> WriteRegisterAsync(string Ip, GvcpRegister register, uint valueToWrite)
-        {
-            UdpClient socket = new UdpClient(Ip, PortGvcp);
-            socket.Client.ReceiveTimeout = 1000;
-            if (await GetControlAsync(socket).ConfigureAwait(false))
-            {
-                GvcpCommand gvcpCommand = new GvcpCommand(Converter.RegisterStringToByteArray(register.ToString("X")), GvcpCommandType.WriteReg, valueToWrite, gvcpRequestID++);
-                return await WriteRegister(socket, gvcpCommand).ConfigureAwait(false);
-            }
-            else
-            {
-                return new GvcpReply() { Status = GvcpStatus.GEV_STATUS_ACCESS_DENIED };
-            }
-        }
-
-        /// <summary>
-        /// Write Register
-        /// </summary>
-        /// <returns>Command Status</returns>
-        public async Task<GvcpReply> WriteRegisterAsync(byte[] registerAddressOrKey, uint valueToWrite)
-        {
-            GvcpCommand gvcpCommand = new GvcpCommand(registerAddressOrKey, GvcpCommandType.WriteReg, valueToWrite, gvcpRequestID++);
-            return await WriteRegister(ControlSocket, gvcpCommand).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// Write Register
-        /// </summary>
-        /// <returns>Command Status</returns>
-        public async Task<GvcpReply> WriteRegisterAsync(string registerAddress, uint valueToWrite)
-        {
-            GvcpCommand gvcpCommand = new GvcpCommand(Converter.RegisterStringToByteArray(registerAddress), GvcpCommandType.WriteReg, valueToWrite, gvcpRequestID++);
-            return await WriteRegister(ControlSocket, gvcpCommand).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// Write Register
-        /// </summary>
-        /// <returns>Command Status</returns>
-        public async Task<GvcpReply> WriteRegisterAsync(string[] registerAddress, uint[] valueToWrite)
-        {
-            GvcpCommand gvcpCommand = new GvcpCommand(registerAddress, valueToWrite, gvcpRequestID++);
-            return await WriteRegister(ControlSocket, gvcpCommand).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// Write Register
-        /// </summary>
-        /// <returns>Command Status</returns>
-        public async Task<GvcpReply> WriteRegisterAsync(GvcpRegister register, uint valueToWrite)
-        {
-            GvcpCommand gvcpCommand = new GvcpCommand(Converter.RegisterStringToByteArray(register.ToString("X")), GvcpCommandType.WriteReg, valueToWrite, gvcpRequestID++);
-            return await WriteRegister(ControlSocket, gvcpCommand).ConfigureAwait(false);
-        }
-
-        private static async Task<GvcpReply> SendGvcpCommand(UdpClient socketTx, GvcpCommand command)
-        {
-            GvcpReply gvcpReply = new();
-            await socketTx.SendAsync(command.CommandBytes, command.Length).ConfigureAwait(false);
-            gvcpReply.IsSent = true;
-            Task<UdpReceiveResult> reply = socketTx.ReceiveAsync();
-            if (await Task.WhenAny(reply, Task.Delay(socketTx.Client.ReceiveTimeout)).ConfigureAwait(false) == reply)
-            {
-                gvcpReply.DetectCommand(reply.Result.Buffer);
-                gvcpReply.IPSender = reply.Result.RemoteEndPoint.Address.ToString();
-                gvcpReply.PortSender = reply.Result.RemoteEndPoint.Port;
-            }
-            return gvcpReply;
-        }
-
-        /// <summary>
-        /// This function will send UDP packet to the socket (IP/port)
-        /// </summary>
-        /// <param name="socket"></param>
-        /// <param name="inputCommand"></param>
-        /// <param name="replySize"></param>
-        /// <returns></returns>
-        private static async Task<byte[]> SendUdp(UdpClient socket, byte[] inputCommand, bool replyRequired = false, string optionalCommandNameForInformation = "UDP")
-        {
-            var reply = Array.Empty<byte>();
-            var task = new Task(
-                delegate
-                {
-                    try
-                    {
-                        socket.Send(inputCommand, inputCommand.Length);
-                        if (replyRequired)
-                        {
-                            var endPointMCU = new IPEndPoint(IPAddress.Any, ((IPEndPoint)socket.Client.RemoteEndPoint).Port);
-                            reply = socket.Receive(ref endPointMCU);
-                        }
-                    }
-                    catch (Exception)
-                    {
-                        reply = null;
-                    }
-                });
-            task.Start();
-            await task.ConfigureAwait(false);
             return reply;
         }
 
-        private static Stream UnZipEncodedZipFile(byte[] encodedZipFile)
+        /// <summary>
+        /// Write one or more 32 bit registers on the current camera
+        /// </summary>
+        public async Task<GvcpReply> WriteRegistersAsync(uint[] addresses, uint[] values)
         {
-            var xmlZipStream = new MemoryStream(encodedZipFile);
-            try
-            {
-                ZipArchive zipFile = new ZipArchive(xmlZipStream, ZipArchiveMode.Read, false);
-                Stream unZipFile = new MemoryStream();
-
-                foreach (var entry in zipFile.Entries)
-                {
-                    if (entry.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-                    {
-                        unZipFile = entry.Open();
-                    }
-                }
-                return unZipFile;
-            }
-            catch
-            {
-                throw;
-            }
+            return await WriteWithControlAsync(() => GvcpCommand.WriteRegisters(addresses, values)).ConfigureAwait(false);
         }
 
-        private CameraInformation DecodeDiscoveryPacket(byte[] discoveryPacket)
+        public async Task<GvcpReply> WriteRegisterAsync(UdpClient socket, byte[] registerAddress, uint valueToWrite)
         {
+            return await TransactOnSocketAsync(socket, GvcpCommand.WriteRegisters(AddressesFromBytes(registerAddress).Take(1).ToArray(), new[] { valueToWrite })).ConfigureAwait(false);
+        }
+
+        public async Task<GvcpReply> WriteRegisterAsync(UdpClient socket, string registerAddress, uint valueToWrite)
+        {
+            return await WriteRegisterAsync(socket, Converter.RegisterStringToByteArray(registerAddress), valueToWrite).ConfigureAwait(false);
+        }
+
+        public async Task<GvcpReply> WriteRegisterAsync(UdpClient socket, string[] registerAddress, uint[] valuesToWrite)
+        {
+            return await TransactOnSocketAsync(socket, GvcpCommand.WriteRegisters(AddressesFromBytes(Converter.RegisterStringsToByteArray(registerAddress)), valuesToWrite)).ConfigureAwait(false);
+        }
+
+        public async Task<GvcpReply> WriteRegisterAsync(UdpClient socket, GvcpRegister register, uint valueToWrite)
+        {
+            return await TransactOnSocketAsync(socket, GvcpCommand.WriteRegisters(new[] { (uint)register }, new[] { valueToWrite })).ConfigureAwait(false);
+        }
+
+        public async Task<GvcpReply> WriteRegisterAsync(string Ip, byte[] registerAddress, uint valueToWrite)
+        {
+            return await WriteRegistersOnDeviceAsync(Ip, AddressesFromBytes(registerAddress).Take(1).ToArray(), new[] { valueToWrite }).ConfigureAwait(false);
+        }
+
+        public async Task<GvcpReply> WriteRegisterAsync(string Ip, string registerAddress, uint valueToWrite)
+        {
+            return await WriteRegisterAsync(Ip, Converter.RegisterStringToByteArray(registerAddress), valueToWrite).ConfigureAwait(false);
+        }
+
+        public async Task<GvcpReply> WriteRegisterAsync(string Ip, string[] registerAddress, uint[] valuesToWrite)
+        {
+            return await WriteRegistersOnDeviceAsync(Ip, AddressesFromBytes(Converter.RegisterStringsToByteArray(registerAddress)), valuesToWrite).ConfigureAwait(false);
+        }
+
+        public async Task<GvcpReply> WriteRegisterAsync(string Ip, GvcpRegister register, uint valueToWrite)
+        {
+            return await WriteRegistersOnDeviceAsync(Ip, new[] { (uint)register }, new[] { valueToWrite }).ConfigureAwait(false);
+        }
+
+        public async Task<GvcpReply> WriteRegisterAsync(byte[] registerAddressOrKey, uint valueToWrite)
+        {
+            var address = AddressesFromBytes(registerAddressOrKey).Take(1).ToArray();
+            return await WriteRegistersAsync(address, new[] { valueToWrite }).ConfigureAwait(false);
+        }
+
+        public async Task<GvcpReply> WriteRegisterAsync(string registerAddress, uint valueToWrite)
+        {
+            return await WriteRegisterAsync(Converter.RegisterStringToByteArray(registerAddress), valueToWrite).ConfigureAwait(false);
+        }
+
+        public async Task<GvcpReply> WriteRegisterAsync(string[] registerAddress, uint[] valueToWrite)
+        {
+            return await WriteRegistersAsync(AddressesFromBytes(Converter.RegisterStringsToByteArray(registerAddress)), valueToWrite).ConfigureAwait(false);
+        }
+
+        public async Task<GvcpReply> WriteRegisterAsync(GvcpRegister register, uint valueToWrite)
+        {
+            return await WriteRegistersAsync(new[] { (uint)register }, new[] { valueToWrite }).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Asks the camera to send again GVSP packets [first..last] of a block (PACKETRESEND has no acknowledge)
+        /// </summary>
+        public void RequestPacketResend(ulong blockId, uint firstPacketId, uint lastPacketId, bool extendedId, ushort streamChannel = 0)
+        {
+            var channel = EnsureControlChannel();
+            channel?.SendWithoutAcknowledge(GvcpCommand.PacketResend(streamChannel, blockId, firstPacketId, lastPacketId, extendedId));
+        }
+
+        /// <inheritdoc/>
+        public void Dispose()
+        {
+            StopHeartbeat();
+            lock (channelLock)
+            {
+                controlChannel?.Dispose();
+                controlChannel = null;
+            }
+            GC.SuppressFinalize(this);
+        }
+
+        internal static CameraInformation? TryDecodeDiscoveryPacket(byte[] discoveryPacket)
+        {
+            if (discoveryPacket.Length < 256 || discoveryPacket[0] != 0 || discoveryPacket[1] != 0 || discoveryPacket[3] != (byte)GvcpCommandType.DiscoveryAck)
+            {
+                return null;
+            }
+            var span = discoveryPacket.AsSpan();
             var cameraInfo = new CameraInformation()
             {
-                IP = discoveryPacket[44].ToString() + "." + discoveryPacket[45].ToString() + "." + discoveryPacket[46].ToString() + "." + discoveryPacket[47].ToString()
+                IP = new IPAddress(span.Slice(44, 4)).ToString(),
+                SubnetMask = new IPAddress(span.Slice(60, 4)).ToString(),
+                Gateway = new IPAddress(span.Slice(76, 4)).ToString(),
+                SpecVersion = $"{BinaryPrimitives.ReadUInt16BigEndian(span.Slice(8))}.{BinaryPrimitives.ReadUInt16BigEndian(span.Slice(10))}",
             };
-
-            StringBuilder MAC = new StringBuilder(18);
-            for (int index = 0; index < 6; index++)
-            {
-                MAC.AppendFormat("{0:x2}", discoveryPacket[18 + index]);
-                MAC.Append(":");
-            }
-            MAC.Remove(17, 1);//Removing the last colon
-
-            Array.Copy(discoveryPacket, 18, cameraInfo.MacAddress, 0, 6);
-            cameraInfo.MAC = MAC.ToString();
-
-            var manufacturer = new byte[32];
-            Array.Copy(discoveryPacket, 80, manufacturer, 0, 32);
-            cameraInfo.ManufacturerName = Encoding.ASCII.GetString(manufacturer);
-            cameraInfo.ManufacturerName = cameraInfo.ManufacturerName.Replace("\0", "");
-
-            var model = new byte[32];
-            Array.Copy(discoveryPacket, 80 + 32, model, 0, 32);
-            cameraInfo.Model = Encoding.ASCII.GetString(model);
-            cameraInfo.Model = cameraInfo.Model.Replace("\0", "");
-
-            var version = new byte[32];
-            Array.Copy(discoveryPacket, 80 + 32 + 32, version, 0, 32);
-            cameraInfo.Version = Encoding.ASCII.GetString(version);
-            cameraInfo.Version = cameraInfo.Version.Replace("\0", "");
-
-            var manufacturerSpecificInfo = new byte[48];
-            Array.Copy(discoveryPacket, 80 + 32 + 32 + 32, manufacturerSpecificInfo, 0, 48);
-            cameraInfo.ManufacturerSpecificInformation = Encoding.ASCII.GetString(manufacturerSpecificInfo);
-            cameraInfo.ManufacturerSpecificInformation = cameraInfo.ManufacturerSpecificInformation.Replace("\0", "");
-
-            var serialNumber = new byte[16];
-            Array.Copy(discoveryPacket, 80 + 32 + 32 + 32 + 48, serialNumber, 0, 16);
-            cameraInfo.SerialNumber = Encoding.ASCII.GetString(serialNumber);
-            cameraInfo.SerialNumber = cameraInfo.SerialNumber.Replace("\0", "");
-
-            var userDefinedName = new byte[16];
-            Array.Copy(discoveryPacket, 80 + 32 + 32 + 32 + 48 + 16, userDefinedName, 0, 16);
-            cameraInfo.UserDefinedName = Encoding.ASCII.GetString(userDefinedName);
-            cameraInfo.UserDefinedName = cameraInfo.UserDefinedName.Replace("\0", "");
+            span.Slice(18, 6).CopyTo(cameraInfo.MacAddress);
+            cameraInfo.MAC = string.Join(":", cameraInfo.MacAddress.Select(x => x.ToString("x2")));
+            cameraInfo.ManufacturerName = ReadString(span.Slice(80, 32));
+            cameraInfo.Model = ReadString(span.Slice(112, 32));
+            cameraInfo.Version = ReadString(span.Slice(144, 32));
+            cameraInfo.ManufacturerSpecificInformation = ReadString(span.Slice(176, 48));
+            cameraInfo.SerialNumber = ReadString(span.Slice(224, 16));
+            cameraInfo.UserDefinedName = ReadString(span.Slice(240, 16));
             return cameraInfo;
         }
 
         /// <summary>
-        /// Deconds and Add camera in camera list
+        /// Parses a GenICam XML URL as found in the FirstURL/SecondURL bootstrap registers
         /// </summary>
-        /// <param name="localEndpoint">Sender End point</param>
-        /// <param name="data">Data</param>
-        private void DiscoveryReception(IPEndPoint localEndpoint, byte[] data)
+        internal static XmlUrl ParseXmlUrl(string url)
         {
-            var camera = DecodeDiscoveryPacket(data);
-            camera.NetworkIP = localEndpoint.Address.ToString();
-            cameraInfoList.Add(camera);
+            url = url.Trim('\0', ' ', '\r', '\n', '\t');
+            int queryIndex = url.IndexOf('?');
+            string query = queryIndex >= 0 ? url.Substring(queryIndex + 1) : string.Empty;
+            string core = queryIndex >= 0 ? url.Substring(0, queryIndex) : url;
+            var result = new XmlUrl { Raw = url, Query = query };
+            if (core.StartsWith("local:", StringComparison.OrdinalIgnoreCase))
+            {
+                var parts = core.Substring(6).Split(';');
+                if (parts.Length < 3)
+                {
+                    throw new FormatException($"Invalid local XML URL: {url}");
+                }
+                result.Kind = XmlUrlKind.Local;
+                result.FileName = parts[0].Trim();
+                result.Address = ParseHex(parts[1]);
+                result.Length = (int)ParseHex(parts[2]);
+            }
+            else if (core.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            {
+                result.Kind = XmlUrlKind.File;
+                string path = Uri.TryCreate(core, UriKind.Absolute, out var uri) && uri.IsFile ? uri.LocalPath : core.Substring(5).TrimStart('/');
+                result.Location = Uri.UnescapeDataString(path);
+                result.FileName = Path.GetFileName(result.Location);
+            }
+            else if (core.StartsWith("http:", StringComparison.OrdinalIgnoreCase) || core.StartsWith("https:", StringComparison.OrdinalIgnoreCase))
+            {
+                result.Kind = XmlUrlKind.Http;
+                result.Location = core;
+                result.FileName = Path.GetFileName(new Uri(core).AbsolutePath);
+            }
+            else
+            {
+                throw new FormatException($"Unknown XML URL scheme: {url}");
+            }
+            return result;
         }
 
-        #region Read All Registers Address XML
-
-        private async Task<bool> GetControlAsync(UdpClient socket)
+        private static uint ParseHex(string value)
         {
-            var currentStatus = await ReadRegisterAsync(Converter.RegisterStringToByteArray(GvcpRegister.GevCCP.ToString("X"))).ConfigureAwait(false);
-            if (currentStatus.IsValid)
+            value = value.Trim();
+            if (value.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
             {
-                if (currentStatus.RegisterValue == 0)//Its free and can be controlled
+                value = value.Substring(2);
+            }
+            return uint.Parse(value, System.Globalization.NumberStyles.HexNumber);
+        }
+
+        private static string ReadString(ReadOnlySpan<byte> bytes)
+        {
+            int end = bytes.IndexOf((byte)0);
+            if (end >= 0) bytes = bytes.Slice(0, end);
+            return Encoding.ASCII.GetString(bytes).Trim();
+        }
+
+        private static uint AddressFromBytes(byte[] address)
+        {
+            uint value = 0;
+            foreach (var b in address.Take(4))
+            {
+                value = (value << 8) | b;
+            }
+            return value;
+        }
+
+        private static uint[] AddressesFromBytes(byte[] address)
+        {
+            if (address.Length < 4)
+            {
+                return new[] { AddressFromBytes(address) };
+            }
+            var list = new uint[address.Length / 4];
+            for (int i = 0; i < list.Length; i++)
+            {
+                list[i] = BinaryPrimitives.ReadUInt32BigEndian(address.AsSpan(i * 4, 4));
+            }
+            return list;
+        }
+
+        private static Stream UnZipEncodedZipFile(byte[] encodedZipFile)
+        {
+            using var zipFile = new ZipArchive(new MemoryStream(encodedZipFile), ZipArchiveMode.Read, false);
+            var entry = zipFile.Entries.FirstOrDefault(x => x.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)) ?? zipFile.Entries.First();
+            var unZipFile = new MemoryStream();
+            using (var stream = entry.Open())
+            {
+                stream.CopyTo(unZipFile);
+            }
+            unZipFile.Position = 0;
+            return unZipFile;
+        }
+
+        private static byte[] TrimTrailingZeros(byte[] data)
+        {
+            int length = data.Length;
+            while (length > 0 && data[length - 1] == 0)
+            {
+                length--;
+            }
+            return length == data.Length ? data : data.AsSpan(0, length).ToArray();
+        }
+
+        private GvcpChannel CreateChannel(IPAddress ip)
+        {
+            return new GvcpChannel(ip, PortGvcp)
+            {
+                TimeoutMilliseconds = ReceiveTimeoutInMilliseconds > 0 ? ReceiveTimeoutInMilliseconds : 1000,
+                Retries = CommandRetries,
+            };
+        }
+
+        private GvcpChannel? EnsureControlChannel()
+        {
+            lock (channelLock)
+            {
+                if (controlChannel == null && ValidateIp(cameraIP))
                 {
-                    GvcpCommand controlCommand = new(Converter.RegisterStringToByteArray(GvcpRegister.GevCCP.ToString("X")),
-                        GvcpCommandType.WriteReg, 2, gvcpRequestID++);
-                    var reply = await SendGvcpCommand(socket, controlCommand).ConfigureAwait(false);
-                    return reply.Status == GvcpStatus.GEV_STATUS_SUCCESS;
+                    controlChannel = CreateChannel(IPAddress.Parse(cameraIP));
+                }
+                if (controlChannel != null)
+                {
+                    controlChannel.TimeoutMilliseconds = ReceiveTimeoutInMilliseconds > 0 ? ReceiveTimeoutInMilliseconds : 1000;
+                    controlChannel.Retries = CommandRetries;
+                }
+                return controlChannel;
+            }
+        }
+
+        private async Task UseChannelAsync(string ip, Func<GvcpChannel, Task> action)
+        {
+            if (ip == cameraIP && EnsureControlChannel() is GvcpChannel control)
+            {
+                await action(control).ConfigureAwait(false);
+                return;
+            }
+            using var channel = CreateChannel(IPAddress.Parse(ip));
+            await action(channel).ConfigureAwait(false);
+        }
+
+        private async Task<GvcpReply> TransactAsync(string ip, GvcpCommand command)
+        {
+            GvcpReply reply = new();
+            await UseChannelAsync(ip, async channel => reply = await channel.TransactAsync(command).ConfigureAwait(false)).ConfigureAwait(false);
+            return reply;
+        }
+
+        private async Task<GvcpReply> TransactOnSocketAsync(UdpClient socket, GvcpCommand command)
+        {
+            if (controlChannel != null && ReferenceEquals(socket, controlChannel.Client))
+            {
+                return await controlChannel.TransactAsync(command).ConfigureAwait(false);
+            }
+            using var channel = new GvcpChannel(socket)
+            {
+                TimeoutMilliseconds = ReceiveTimeoutInMilliseconds > 0 ? ReceiveTimeoutInMilliseconds : 1000,
+                Retries = CommandRetries,
+            };
+            return await channel.TransactAsync(command).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Writes on the current camera. If the device answers ACCESS_DENIED because nobody holds the control,
+        /// control is taken for this single write and released again.
+        /// </summary>
+        private async Task<GvcpReply> WriteWithControlAsync(Func<GvcpCommand> commandFactory)
+        {
+            var channel = EnsureControlChannel();
+            if (channel == null)
+            {
+                return new GvcpReply { Error = "Camera IP is not set", Status = GvcpStatus.GEV_STATUS_INVALID_PARAMETER };
+            }
+            var reply = await channel.TransactAsync(commandFactory()).ConfigureAwait(false);
+            if (reply.Status == GvcpStatus.GEV_STATUS_ACCESS_DENIED && !isInControl)
+            {
+                if (await TakeControl(false).ConfigureAwait(false))
+                {
+                    reply = await channel.TransactAsync(commandFactory()).ConfigureAwait(false);
+                    await LeaveControl().ConfigureAwait(false);
                 }
             }
-            return false;
+            return reply;
         }
 
-        private (string, int, int) GetFileDetails(string Message)
+        private async Task<GvcpReply> WriteRegistersOnDeviceAsync(string ip, uint[] addresses, uint[] values)
         {
-            string[] words = Message.Split(';');
-            string fileName = words[0].Remove(0, 6);
-            int fileAddress = Int32.Parse(words[1], System.Globalization.NumberStyles.HexNumber);
-            int fileLength = Int32.Parse(words[2], System.Globalization.NumberStyles.HexNumber);
-
-            return (fileName, fileAddress, fileLength);
-        }
-
-        private async Task<(byte[] data, string fileName)> GetRawXmlFileFromCamera(string IP)
-        {
-            return await Task.Run(() =>
+            if (!ValidateIp(ip))
             {
-                UdpClient client = new UdpClient();
-                client.Client.ReceiveTimeout = 1000;
-                //connecting to the server
-                client.Connect(IP, PortGvcp);
+                return new GvcpReply() { Error = "IP is not valid", Status = GvcpStatus.GEV_STATUS_INVALID_PARAMETER };
+            }
+            if (ip == cameraIP)
+            {
+                return await WriteRegistersAsync(addresses, values).ConfigureAwait(false);
+            }
+            using var channel = CreateChannel(IPAddress.Parse(ip));
+            var control = await channel.TransactAsync(GvcpCommand.WriteRegisters(new[] { (uint)GvcpRegister.GevCCP }, new[] { CcpControlAccess })).ConfigureAwait(false);
+            if (!control.IsSuccess)
+            {
+                return new GvcpReply() { Status = GvcpStatus.GEV_STATUS_ACCESS_DENIED, Error = "Could not take control" };
+            }
+            var reply = await channel.TransactAsync(GvcpCommand.WriteRegisters(addresses, values)).ConfigureAwait(false);
+            await channel.TransactAsync(GvcpCommand.WriteRegisters(new[] { (uint)GvcpRegister.GevCCP }, new[] { 0u })).ConfigureAwait(false);
+            return reply;
+        }
 
-                byte[] commandCCP = new byte[] { 0x42, 0x00, 0x00, 0x82, 0x00, 0x08, 0x10, 0x01, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x02 };
+        #region XML
 
-                //sending the packet
-                //  client.Send(commandCCP, commandCCP.Length);
-                Task.Delay(100);
-                //preparing the header for sending
-
-                byte[] gvcpHeader = GetReadMessageHeader(0x0200); //GevFirstURL = 0x0200
-
-                //sending the packet
-                client.Send(gvcpHeader, gvcpHeader.Length);
-                gvcpRequestID++;
-
-                int packetSize = 512 + 24; //512 for the original payload size and 24  for  the header
-                byte[] count = { 0x02, 0x18 }; //Number of bytes to read from device memory it must be multiple of 4 bytes
-
-                IPEndPoint server = new IPEndPoint(IPAddress.Parse(IP), PortGvcp);
-                byte[] recivedData = client.Receive(ref server);
-                if (recivedData.Length < 12) throw new Exception("Access denied");
-                string localFile = Encoding.ASCII.GetString(recivedData, 12, recivedData.Length - 12);
-
-                var (fileName, fileAddress, fileLength) = GetFileDetails(localFile);
-
-                //finding the last packet length
-                var lastPacket = (fileLength % packetSize);
-
-                if (lastPacket % 4 != 0)
+        /// <summary>
+        /// Reads the XML file (bytes and file name) following FirstURL, then SecondURL.
+        /// </summary>
+        internal async Task<(byte[] data, string fileName)> GetRawXmlFileFromCamera(string ip)
+        {
+            Exception? lastError = null;
+            foreach (var urlRegister in new[] { GvcpRegister.FirstURL, GvcpRegister.SecondURL })
+            {
+                try
                 {
-                    fileLength -= lastPacket;
-                    double tempLastPcaket = ((double)lastPacket / 4);
-                    lastPacket = (int)(Math.Ceiling(tempLastPcaket) * 4);
-                    fileLength += lastPacket;
-                }
-                byte[] encodedZipFile = new byte[fileLength];
-
-                if (recivedData[0] == (byte)0x00)
-                {
-                    for (int i = 0; i < fileLength; i += packetSize)
+                    var urlReply = await ReadMemoryAsync(ip, (uint)urlRegister, 512).ConfigureAwait(false);
+                    if (!urlReply.IsSuccess)
                     {
-                        count = i == (fileLength - lastPacket) ? BitConverter.GetBytes(lastPacket) : BitConverter.GetBytes(packetSize);
-
-                        byte[] requestID = BitConverter.GetBytes(gvcpRequestID);
-                        byte[] tempFileAddress = BitConverter.GetBytes(fileAddress + i);
-
-                        if (BitConverter.IsLittleEndian)
-                        {
-                            Array.Reverse(tempFileAddress);
-                            Array.Reverse(requestID);
-                            Array.Reverse(count);
-                        }
-
-                        byte[] readFileHeader = { 0x42, 0x01, 0x00, 0x84, 0x00, 0x08,
-                                requestID[0], requestID[1],
-                                tempFileAddress[0], tempFileAddress[1], tempFileAddress[2], tempFileAddress[3],
-                                count[0], count[1], count[2], count[3] };
-                        client.Send(readFileHeader, readFileHeader.Length);
-
-                        recivedData = client.Receive(ref server);
-
-                        if (recivedData[0] == (byte)0x00)
-                        {
-                            Array.Copy(recivedData, 12, encodedZipFile, i, recivedData.Length - 12);
-                            gvcpRequestID++;
-                        }
-                        else
-                            break;
+                        lastError = new GvcpException($"Unable to read {urlRegister}: {urlReply.Status}", null!);
+                        if (urlReply.Status == GvcpStatus.GEV_STATUS_TIMEOUT) break;
+                        continue;
                     }
+                    var urlText = ReadString(urlReply.MemoryValue);
+                    if (string.IsNullOrWhiteSpace(urlText)) continue;
+                    var url = ParseXmlUrl(urlText);
+                    byte[] data = url.Kind switch
+                    {
+                        XmlUrlKind.Local => await ReadLocalFileAsync(ip, url).ConfigureAwait(false),
+                        XmlUrlKind.File => await File.ReadAllBytesAsync(url.Location).ConfigureAwait(false),
+                        XmlUrlKind.Http => await httpClient.GetByteArrayAsync(url.Location).ConfigureAwait(false),
+                        _ => Array.Empty<byte>(),
+                    };
+                    return (data, url.FileName);
                 }
-                return (encodedZipFile, fileName);
-            }).ConfigureAwait(false);
+                catch (Exception ex)
+                {
+                    lastError = ex;
+                }
+            }
+            throw new GvcpException("Unable to read the GenICam XML file from the device", lastError!);
         }
 
-        private byte[] GetReadMessageHeader(int register)
+        private async Task<byte[]> ReadLocalFileAsync(string ip, XmlUrl url)
         {
-            //converting register and requestID into bytes
-            byte[] tempRegister = BitConverter.GetBytes(register);
-            byte[] requestID = BitConverter.GetBytes((short)gvcpRequestID);
-
-            if (BitConverter.IsLittleEndian)
+            var reply = await ReadMemoryAsync(ip, url.Address, url.Length).ConfigureAwait(false);
+            if (!reply.IsSuccess)
             {
-                Array.Reverse(tempRegister);
-                Array.Reverse(requestID);
+                throw new GvcpException($"Unable to read the XML file from device memory: {reply.Status}", null!);
             }
-
-            //preparing the header for sending
-            byte[] gvcpHeader = { 0x42, 0x01, 0x00, 0x84, 0x00, 0x08, requestID[0], requestID[1], 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00 };
-
-            return gvcpHeader;
+            return reply.MemoryValue;
         }
 
         private async Task<Stream> GetXmlFileFromCamera(string ip)
         {
-            // initializing the variables
-
-            //loop to get the zip file data in bytes
-            Stream xmlFile = new MemoryStream();
-            (var fileData, var fileName) = await GetRawXmlFileFromCamera(ip).ConfigureAwait(false);
-            var fileNameParts = fileName.Split('.');
-            if (fileData.Length != 0)
+            var (fileData, fileName) = await GetRawXmlFileFromCamera(ip).ConfigureAwait(false);
+            if (fileData.Length == 0)
             {
-                switch (fileNameParts[fileNameParts.Length - 1])
-                {
-                    case "xml":
-                        xmlFile = new MemoryStream(fileData);
-                        break;
-
-                    case "zip":
-                        //converting the zip file from bytes to stream
-                        xmlFile = UnZipEncodedZipFile(fileData);
-                        break;
-
-                    default:
-                        break;
-                }
+                throw new GvcpException("The XML file of the device is empty", null!);
             }
-
-            gvcpRequestID++;
-            return xmlFile;
+            if (fileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || (fileData.Length > 4 && fileData[0] == 'P' && fileData[1] == 'K'))
+            {
+                return UnZipEncodedZipFile(fileData);
+            }
+            // Many devices pad the file with zeros, which XmlDocument refuses
+            return new MemoryStream(TrimTrailingZeros(fileData));
         }
 
-        public async Task SaveXmlFileFromCamera(string path, string ip = null)
+        private async Task LoadXmlAsync(string ip, bool force)
+        {
+            if (!force && xmlHelper != null && xmlLoadedForIp == ip)
+            {
+                return;
+            }
+            var xml = new XmlDocument();
+            using (var stream = await GetXmlFileFromCamera(ip).ConfigureAwait(false))
+            {
+                xml.Load(stream);
+            }
+            var helper = new XmlHelper(xml, new GenPort(this));
+            await helper.LoadUp().ConfigureAwait(false);
+            xmlHelper = helper;
+            xmlLoadedForIp = ip;
+            CategoryDictionary = helper.CategoryDictionary;
+            IsXmlFileLoaded = true;
+        }
+
+        public async Task SaveXmlFileFromCamera(string path, string ip = null!)
         {
             if (string.IsNullOrEmpty(ip))
             {
                 ip = CameraIp;
             }
-            else
+            else if (!ValidateIp(ip))
             {
-                if (ValidateIp(ip) is false)
-                {
-                    throw new InvalidIpException();
-                }
+                throw new InvalidIpException();
             }
 
-            (var fileData, var fileName) = await GetRawXmlFileFromCamera(ip).ConfigureAwait(false);
-            var filePath = Path.Combine(path, fileName);
-            try
+            var (fileData, fileName) = await GetRawXmlFileFromCamera(ip).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(fileName))
             {
-                File.WriteAllBytes(filePath, fileData);
+                fileName = "camera.xml";
             }
-            catch (Exception ex)
-            {
-
-            }
+            await File.WriteAllBytesAsync(Path.Combine(path, fileName), fileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? fileData : TrimTrailingZeros(fileData)).ConfigureAwait(false);
         }
 
         private async Task ReadAllRegisters(List<ICategory> categories)
@@ -1012,10 +1037,10 @@ namespace GigeVision.Core.Services
                     continue;
 
                 if (category.PFeatures != null)
-                    await ReadAllRegisters(category.PFeatures);
-                if (!RegistersDictionary.ContainsKey(category.CategoryProperties.Name))
+                    await ReadAllRegisters(category.PFeatures).ConfigureAwait(false);
+                if (category.CategoryProperties?.Name is string name && !RegistersDictionary.ContainsKey(name))
                 {
-                    (IPValue, IRegister) tuple = new(null, null);
+                    (IPValue, IRegister) tuple = new(null!, null!);
                     if (category.PValue is IPValue pValue)
                     {
                         tuple.Item1 = pValue;
@@ -1024,133 +1049,151 @@ namespace GigeVision.Core.Services
                     {
                         tuple.Item2 = register;
                     }
-                    RegistersDictionary.Add(category.CategoryProperties.Name, tuple);
+                    RegistersDictionary.Add(name, tuple);
                 }
             }
         }
 
-        #endregion Read All Registers Address XML
+        #endregion XML
 
         #endregion Status Commands
 
-        #region Write Register
-
         private void Reconnect()
         {
-            try
+            StopHeartbeat();
+            lock (channelLock)
             {
-                try
-                {
-                    ControlSocket?.Client.Close();
-                    ControlSocket?.Close();
-                }
-                catch (Exception)
-                {
-                }
-                try
-                {
-                    ControlSocket = new UdpClient(cameraIP, PortGvcp);
-                    ControlSocket.Client.ReceiveTimeout = 1000;
-                    ControlSocket.Client.SendTimeout = 500;
-                }
-                catch (Exception)
-                {
-                }
+                controlChannel?.Dispose();
+                controlChannel = null;
+                isInControl = false;
+                xmlHelper = null;
+                xmlLoadedForIp = null;
+                IsXmlFileLoaded = false;
             }
-            catch (Exception)
+            EnsureControlChannel();
+        }
+
+        private void StartHeartbeat(GvcpChannel channel)
+        {
+            StopHeartbeat();
+            var cts = new CancellationTokenSource();
+            heartbeatCts = cts;
+            heartbeatTask = Task.Run(() => HeartbeatLoop(channel, cts.Token));
+        }
+
+        private void StopHeartbeat()
+        {
+            var cts = heartbeatCts;
+            heartbeatCts = null;
+            if (cts != null)
             {
-                throw;
+                cts.Cancel();
+                cts.Dispose();
             }
         }
 
-        private void RunHeartbeatThread()
+        private async Task HeartbeatLoop(GvcpChannel channel, CancellationToken token)
         {
-            Task.Run(async () =>
+            int interval = Math.Clamp(HeartbeatTimeoutInMilliseconds / 4, 50, 1000);
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(interval));
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            long nextSecond = 1000;
+            int failures = 0;
+            try
             {
-                isHeartBeatThreadRunning = true;
-                GvcpCommand command = new(Converter.RegisterStringToByteArray(GvcpRegister.GevCCP.ToString("X")), GvcpCommandType.ReadReg);
-                while (IsKeepingAlive)
+                while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
                 {
-                    try
+                    var reply = await channel.TransactAsync(GvcpCommand.ReadRegisters(new[] { (uint)GvcpRegister.GevCCP }), token).ConfigureAwait(false);
+                    if (reply.IsSuccess)
                     {
-                        _ = SendGvcpCommand(ControlSocket, command);
-                        if (!IsKeepingAlive) break;
-                        await Task.Delay(500).ConfigureAwait(false);
-                        if (!IsKeepingAlive) break;
-                        await Task.Delay(500).ConfigureAwait(false);
-                        ElapsedOneSecond?.Invoke(null, null);
-                        if (!IsKeepingAlive) break;
-                        await Task.Delay(500).ConfigureAwait(false);
-                        if (!IsKeepingAlive) break;
-                        await Task.Delay(500).ConfigureAwait(false);
-                        ElapsedOneSecond?.Invoke(null, null);
+                        failures = 0;
+                        if ((reply.RegisterValue & 0x3) == 0)
+                        {
+                            isInControl = false;
+                            ControlLost?.Invoke(this, EventArgs.Empty);
+                            return;
+                        }
                     }
-                    catch (Exception ex)
+                    else if (++failures >= 3)
                     {
-                        isHeartBeatThreadRunning = false;
+                        // Keep trying: the device keeps us in control until its heartbeat timeout expires
+                        failures = 0;
+                    }
+
+                    if (stopwatch.ElapsedMilliseconds >= nextSecond)
+                    {
+                        nextSecond += 1000;
+                        ElapsedOneSecond?.Invoke(this, EventArgs.Empty);
                     }
                 }
-                isHeartBeatThreadRunning = false;
-            });
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
 
         /// <summary>
-        /// This function will send Broadcast packet to the socket (IP/port)
+        /// This function sends a broadcast packet on every interface (or on the given one) and collects the replies
         /// </summary>
-        /// <param name="packet"></param>
-        /// <param name="receptionEvent"></param>
-        /// <param name="ipNetwork"></param>
-        private async Task SendBroadCastPacket(byte[] packet, Action<IPEndPoint, byte[]> receptionEvent, string ipNetworkFixed = "", string allowedNetMask = "*")
+        private Task SendBroadCastPacket(byte[] packet, Action<IPEndPoint, byte[]> receptionEvent, string ipNetworkFixed = "", string allowedNetMask = "*")
         {
-            var reply = Array.Empty<byte>();
+            return SendBroadCastPacket(packet, (local, data, remote) => receptionEvent(local, data), ipNetworkFixed, allowedNetMask);
+        }
+
+        private async Task SendBroadCastPacket(byte[] packet, Action<IPEndPoint, byte[], IPEndPoint> receptionEvent, string ipNetworkFixed = "", string allowedNetMask = "*")
+        {
             List<IPAddress> ips = new();
-            if (IPAddress.TryParse(ipNetworkFixed, out IPAddress ip))
+            if (IPAddress.TryParse(ipNetworkFixed, out IPAddress? ip))
             {
                 ips.Add(ip);
             }
             else
             {
-                var ipsString = NetworkService.GetAllInterfaces(allowedNetMask);
-                foreach (var ipString in ipsString)
+                foreach (var ipString in NetworkService.GetAllInterfaces(allowedNetMask))
                 {
-                    if (IPAddress.TryParse(ipString, out IPAddress ipToAdd))
+                    if (IPAddress.TryParse(ipString, out IPAddress? ipToAdd))
                     {
                         ips.Add(ipToAdd);
                     }
                 }
             }
-            foreach (var ipNetwork in ips)
+
+            var tasks = ips.Select(ipNetwork => Task.Run(() =>
             {
-                var broadcastClientLocal = new UdpClient()
+                try
                 {
-                    EnableBroadcast = true,
-                };
-                broadcastClientLocal.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-                var endPoint2 = new IPEndPoint(ipNetwork, 0);
-                broadcastClientLocal.Client.Bind(endPoint2);
-                var endPoint = new IPEndPoint(IPAddress.Broadcast, PortGvcp);
-                broadcastClientLocal.Send(packet, packet.Length, endPoint);
-                broadcastClientLocal.Client.ReceiveTimeout = 500;
-                await Task.Run(() =>
-                {
-                    while (true)
+                    using var broadcastClientLocal = new UdpClient() { EnableBroadcast = true };
+                    broadcastClientLocal.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                    broadcastClientLocal.Client.Bind(new IPEndPoint(ipNetwork, 0));
+                    broadcastClientLocal.Client.ReceiveTimeout = 500;
+                    broadcastClientLocal.Send(packet, packet.Length, new IPEndPoint(IPAddress.Broadcast, PortGvcp));
+                    var deadline = DateTime.UtcNow.AddMilliseconds(1000);
+                    while (DateTime.UtcNow < deadline)
                     {
                         try
                         {
-                            IPEndPoint endPointRx = null;
+                            IPEndPoint? endPointRx = null;
                             var data = broadcastClientLocal.Receive(ref endPointRx);
-                            receptionEvent?.Invoke((IPEndPoint)(broadcastClientLocal.Client.LocalEndPoint), data);
+                            receptionEvent?.Invoke((IPEndPoint)broadcastClientLocal.Client.LocalEndPoint!, data, endPointRx);
                         }
-                        catch (Exception)
+                        catch (SocketException)
                         {
                             break;
                         }
                     }
-                });
-            }
+                }
+                catch (Exception)
+                {
+                    // Interface without broadcast support or not usable: skip it
+                }
+            }));
+            await Task.WhenAll(tasks).ConfigureAwait(false);
         }
 
-        private bool ValidateIp(string ipString)
+        private static bool ValidateIp(string ipString)
         {
             if (string.IsNullOrWhiteSpace(ipString))
             {
@@ -1161,38 +1204,31 @@ namespace GigeVision.Core.Services
             {
                 return false;
             }
-            return splitValues.All(r => byte.TryParse(r, out byte tempForParsing));
+            return splitValues.All(r => byte.TryParse(r, out _));
         }
+    }
 
-        /// <summary>
-        /// Write Memory
-        /// </summary>
-        /// <param name="socket"></param>
-        /// <param name="gvcpCommand"></param>
-        /// <returns></returns>
-        private async Task<GvcpReply> WriteMemory(UdpClient socket, GvcpCommand gvcpCommand)
-        {
-            await socket.SendAsync(gvcpCommand.CommandBytes, gvcpCommand.Length).ConfigureAwait(false);
-            var reply = await socket.ReceiveAsync().ConfigureAwait(false);
-            if (reply.Buffer?.Length > 0)
-            {
-                return new GvcpReply(reply.Buffer);
-            }
-            else
-            {
-                return new GvcpReply() { Error = "Couldn't Get Reply" };
-            }
-        }
+    /// <summary>
+    /// Where the GenICam XML file is stored
+    /// </summary>
+    public enum XmlUrlKind
+    {
+        Local,
+        File,
+        Http,
+    }
 
-        /// <summary>
-        /// Write Register
-        /// </summary>
-        /// <returns>Command Status</returns>
-        private async Task<GvcpReply> WriteRegister(UdpClient socket, GvcpCommand gvcpCommand)
-        {
-            return await SendGvcpCommand(socket, gvcpCommand).ConfigureAwait(false);
-        }
-
-        #endregion Write Register
+    /// <summary>
+    /// Parsed GenICam XML URL
+    /// </summary>
+    public sealed class XmlUrl
+    {
+        public string Raw { get; set; } = string.Empty;
+        public XmlUrlKind Kind { get; set; }
+        public string FileName { get; set; } = string.Empty;
+        public uint Address { get; set; }
+        public int Length { get; set; }
+        public string Location { get; set; } = string.Empty;
+        public string Query { get; set; } = string.Empty;
     }
 }

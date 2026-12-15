@@ -1,12 +1,13 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net5.0;net6.0;net7.0;net8.0;net10.0</TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
     <Platforms>x64</Platforms>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-    <Version>2.3.1</Version>
+    <Version>3.0.0</Version>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
 	  <PackageReleaseNotes>
+      3.0.0: .NET 10 only
       2.3.1: 	Added support for .net10.0
       2.3: Improved XML parsing
       2.2: 	Version Update
@@ -16,7 +17,7 @@
 
 
   <ItemGroup>
-    <PackageReference Include="MathParser.org-mXparser" Version="6.1.0" />
+    <PackageReference Include="MathParser.org-mXparser" Version="6.2.0" />
     <PackageReference Include="Prism.Core" Version="9.0.537" />
 
   </ItemGroup>

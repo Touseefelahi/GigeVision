@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO.Pipelines;
@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 
 namespace GigeVision.Core.Services
 {
+    [System.Obsolete("Experimental receiver kept for reference. Use StreamReceiverBufferswap or StreamReceiverParallel")]
     public class StreamReceiverPipeLine : StreamReceiverBase
     {
         private Stopwatch stopwatch;

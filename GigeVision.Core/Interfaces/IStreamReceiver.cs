@@ -1,4 +1,4 @@
-﻿using GigeVision.Core.Models;
+using GigeVision.Core.Models;
 using System;
 
 namespace GigeVision.Core.Interfaces
@@ -82,5 +82,20 @@ namespace GigeVision.Core.Interfaces
         /// Stop reception thread
         /// </summary>
         void StopReception();
+
+        /// <summary>
+        /// GevSCPSPacketSize used by the camera (hint for the receiver)
+        /// </summary>
+        int PacketSize { get => 0; set { } }
+
+        /// <summary>
+        /// Ask lost packets again with PACKETRESEND
+        /// </summary>
+        bool IsPacketResendEnabled { get => false; set { } }
+
+        /// <summary>
+        /// Sends PACKETRESEND (block id, first packet id, last packet id, extended id). Set by the camera.
+        /// </summary>
+        Action<ulong, uint, uint, bool>? PacketResendRequested { get => null; set { } }
     }
 }

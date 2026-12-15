@@ -1,4 +1,4 @@
-﻿using GenICam;
+using GenICam;
 using GigeVision.Core.Enums;
 using GigeVision.Core.Models;
 using System;
@@ -342,5 +342,50 @@ namespace GigeVision.Core.Interfaces
         /// Xml file loaded check
         /// </summary>
         bool IsXmlFileLoaded { get; }
+    
+        /// <summary>
+        /// GVCP port of the device, 3956 by default
+        /// </summary>
+        int PortGvcp { get; set; }
+
+        /// <summary>
+        /// True when this application holds the control privilege
+        /// </summary>
+        bool IsInControl { get; }
+
+        /// <summary>
+        /// Write one or more 32 bit registers on the current camera
+        /// </summary>
+        Task<GvcpReply> WriteRegistersAsync(uint[] addresses, uint[] values);
+
+        /// <summary>
+        /// Read one or more 32 bit registers on the current camera
+        /// </summary>
+        Task<GvcpReply> ReadRegistersAsync(params uint[] addresses);
+
+        /// <summary>
+        /// Read device memory of any length
+        /// </summary>
+        Task<GvcpReply> ReadMemoryAsync(string ip, uint address, int count);
+
+        /// <summary>
+        /// Write device memory of any length
+        /// </summary>
+        Task<GvcpReply> WriteMemoryAsync(uint address, byte[] data);
+
+        /// <summary>
+        /// Sends PACKETRESEND for a range of GVSP packets
+        /// </summary>
+        void RequestPacketResend(ulong blockId, uint firstPacketId, uint lastPacketId, bool extendedId, ushort streamChannel = 0);
+
+        /// <summary>
+        /// Reads the GVCP capability register
+        /// </summary>
+        Task<GvcpCapability> ReadCapabilitiesAsync();
+
+        /// <summary>
+        /// Unicast discovery of one device
+        /// </summary>
+        Task<CameraInformation?> DiscoverAsync(string ip, int port = 3956, int timeoutInMilliseconds = 500);
     }
 }

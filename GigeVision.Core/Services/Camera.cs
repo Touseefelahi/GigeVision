@@ -1,4 +1,4 @@
-﻿using GigeVision.Core.Enums;
+using GigeVision.Core.Enums;
 using GigeVision.Core.Interfaces;
 using System;
 using System.Collections.Generic;
@@ -39,6 +39,7 @@ namespace GigeVision.Core.Services
         private string rxIP;
         private uint width, height, offsetX, offsetY, bytesPerPixel;
         private Dictionary<string,ICategory> cameraParametersCache;
+        private readonly System.Threading.SemaphoreSlim syncLock = new(1, 1);
 
         /// <summary>
         /// Camera constructor with initialized Gvcp Controller
@@ -171,9 +172,19 @@ namespace GigeVision.Core.Services
         public bool IsUsingExternalBuffer { get; set; }
 
         /// <summary>
-        /// Tolernace for missing packet
+        /// Frames missing more packets than this are dropped (after packet resend if enabled)
         /// </summary>
-        public int MissingPacketTolerance { get; set; } = 2;
+        public int MissingPacketTolerance { get; set; } = 0;
+
+        /// <summary>
+        /// Ask lost packets again when the camera supports PACKETRESEND
+        /// </summary>
+        public bool IsPacketResendEnabled { get; set; } = true;
+
+        /// <summary>
+        /// The camera supports PACKETRESEND (read at stream start)
+        /// </summary>
+        public bool IsPacketResendSupported { get; private set; }
 
         /// <summary>
         /// Motor Controller for camera, zoom/focus/iris control if any
@@ -218,7 +229,8 @@ namespace GigeVision.Core.Services
         }
 
         /// <summary>
-        /// Payload size, if not provided it will be automatically set to one row, depending on resolution
+        /// GVSP packet size (GevSCPSPacketSize: IP + UDP + GVSP header + data). 0 = MTU of the receiving interface.
+        /// After the stream starts it holds the value the camera accepted.
         /// </summary>
         public uint Payload
         {
@@ -366,9 +378,10 @@ namespace GigeVision.Core.Services
         /// <returns>Command Status</returns>
         public async Task<bool> SetOffsetAsync(uint offsetX, uint offsetY)
         {
-            if (!IsStreaming)
+            bool hadControl = Gvcp.IsInControl;
+            if (!hadControl)
             {
-                await Gvcp.TakeControl().ConfigureAwait(false);
+                await Gvcp.TakeControl(false).ConfigureAwait(false);
             }
             var offsetXRegister = (await Gvcp.GetRegister(nameof(RegisterName.OffsetX))).register;
             var offsetYRegister = (await Gvcp.GetRegister(nameof(RegisterName.OffsetY))).register;
@@ -383,7 +396,7 @@ namespace GigeVision.Core.Services
                 OffsetX = reply.RegisterValues[0];
                 OffsetY = reply.RegisterValues[1];
             }
-            if (!IsStreaming)
+            if (!hadControl)
             {
                 await Gvcp.LeaveControl().ConfigureAwait(false);
             }
@@ -398,9 +411,13 @@ namespace GigeVision.Core.Services
         /// <returns>Command Status</returns>
         public async Task<bool> SetResolutionAsync(uint width, uint height)
         {
+            bool hadControl = Gvcp.IsInControl;
             try
             {
-                await Gvcp.TakeControl().ConfigureAwait(false);
+                if (!hadControl)
+                {
+                    await Gvcp.TakeControl(false).ConfigureAwait(false);
+                }
                 var widthPValue = (await Gvcp.GetRegister(nameof(RegisterName.Width))).pValue;
                 var heightPValue = (await Gvcp.GetRegister(nameof(RegisterName.Height))).pValue;
                 GvcpReply widthWriteReply = (await widthPValue.SetValueAsync(width).ConfigureAwait(false)) as GvcpReply;
@@ -415,12 +432,18 @@ namespace GigeVision.Core.Services
                     Height = (uint)newHeight;
                 }
 
-                await Gvcp.LeaveControl().ConfigureAwait(false);
                 return status;
             }
             catch (Exception)
             {
                 return false;
+            }
+            finally
+            {
+                if (!hadControl)
+                {
+                    await Gvcp.LeaveControl().ConfigureAwait(false);
+                }
             }
         }
 
@@ -445,60 +468,64 @@ namespace GigeVision.Core.Services
         }
 
         /// <summary>
-        /// This method will get current PC IP and Gets the Camera ip from Gvcp
+        /// Starts the stream.
+        /// <para>The stream channel bootstrap registers (SCP, SCDA, SCPS, SCSP) are written directly because they exist on
+        /// every device even when the XML does not publish them as features. AcquisitionStart comes from the XML.</para>
         /// </summary>
-        /// <param name="rxIP">If rxIP is not provided, method will detect system IP and use it</param>
+        /// <param name="rxIP">If rxIP is not provided, the local address used to reach the camera is used</param>
         /// <param name="rxPort">It will set randomly when not provided</param>
-        /// <param name="frameReady">If not null this event will be raised</param>
-        /// <returns></returns>
-        public async Task<bool> StartStreamAsync(string rxIP = null, int rxPort = 0)
+        /// <returns>True when the stream started</returns>
+        public async Task<bool> StartStreamAsync(string rxIP = null!, int rxPort = 0)
         {
             string ip2Send;
-            // If the custom stream receiver is not set then it will set the default one
-
-            if (string.IsNullOrEmpty(rxIP))
+            if (!string.IsNullOrEmpty(rxIP))
             {
-                if (string.IsNullOrEmpty(RxIP) && !SetRxIP())
+                RxIP = rxIP;
+            }
+            else
+            {
+                var routeIp = NetworkService.GetLocalIpForDestination(IP, Gvcp.PortGvcp);
+                if (!string.IsNullOrEmpty(routeIp) && routeIp != "0.0.0.0")
+                {
+                    RxIP = routeIp;
+                }
+                else if (string.IsNullOrEmpty(RxIP) && !SetRxIP())
+                {
+                    Updates?.Invoke(UpdateType.ConnectionIssue, "No local IP address found to receive the stream");
+                    return false;
+                }
+            }
+            ip2Send = IsMulticast ? MulticastIP : RxIP;
+
+            try
+            {
+                if (!await SyncParameters().ConfigureAwait(false))
                 {
                     return false;
                 }
             }
-            else
+            catch (Exception ex)
             {
-                RxIP = rxIP;
-            }
-            ip2Send = RxIP;
-
-            if (IsMulticast)
-            {
-                ip2Send = MulticastIP;
-            }
-            try
-            {
-                var status = await SyncParameters().ConfigureAwait(false);
-                if (!status)
-                    return status;
-            }
-            catch
-            {
+                Updates?.Invoke(UpdateType.ConnectionIssue, ex.Message);
                 return false;
             }
+
             if (rxPort == 0)
             {
                 if (PortRx == 0)
                 {
-                    UdpClient udpClient = new(0);
-                    PortRx = ((IPEndPoint)(udpClient.Client.LocalEndPoint)).Port;
-                    udpClient.Dispose();
+                    using UdpClient udpClient = new(0);
+                    PortRx = ((IPEndPoint)udpClient.Client.LocalEndPoint!).Port;
                 }
             }
             else
             {
                 PortRx = rxPort;
             }
+
             if (Payload == 0)
             {
-                CalculateSingleRowPayload();
+                Payload = DefaultPacketSize();
             }
 
             if (!IsUsingExternalBuffer)
@@ -506,68 +533,135 @@ namespace GigeVision.Core.Services
                 SetRxBuffer();
             }
 
-            
-
-            var acquisitionStart = (await Gvcp.GetRegister(nameof(RegisterName.AcquisitionStart))).pValue;
-            if (acquisitionStart != null)
+            var acquisitionStart = (await Gvcp.GetRegister(nameof(RegisterName.AcquisitionStart)).ConfigureAwait(false)).pValue;
+            if (acquisitionStart == null)
             {
-                if (await Gvcp.TakeControl(true).ConfigureAwait(false))
-                {
-                    var gevSCPHostPort = (await Gvcp.GetRegister(nameof(GvcpRegister.GevSCPHostPort))).pValue;
-                    if ((await gevSCPHostPort.SetValueAsync((uint)PortRx).ConfigureAwait(false) as GvcpReply).Status == GvcpStatus.GEV_STATUS_SUCCESS)
-                    {
-                        var gevSCDA = (await Gvcp.GetRegister(nameof(GvcpRegister.GevSCDA))).pValue;
-                        if ((await gevSCDA.SetValueAsync(Converter.IpToNumber(ip2Send)).ConfigureAwait(false) as GvcpReply).Status == GvcpStatus.GEV_STATUS_SUCCESS)
-                        {
-                            var gevSCSP = (await Gvcp.GetRegister(nameof(GvcpRegister.GevSCSP))).pValue;
-                            var getSCSPPortValue = await gevSCSP.GetValueAsync().ConfigureAwait((false));
-                            if (getSCSPPortValue.HasValue)
-                            {
-                                SCSPPort = (int)getSCSPPortValue.Value;
-                            }
+                Updates?.Invoke(UpdateType.ConnectionIssue, "AcquisitionStart is not in the camera XML");
+                return false;
+            }
 
-                            var gevSCPSPacketSize = (await Gvcp.GetRegister(nameof(GvcpRegister.GevSCPSPacketSize))).pValue;
-                            var reply = await gevSCPSPacketSize.SetValueAsync(Payload).ConfigureAwait(false);
-                            
-                            SetupReceiver();
-                            SetupRxThread();
-                            
-                            if (((await acquisitionStart.SetValueAsync(1).ConfigureAwait(false)) as GvcpReply).Status == GvcpStatus.GEV_STATUS_SUCCESS)
-                            {
-                                IsStreaming = true;
-                            }
-                            else
-                            {
-                                await StopStream().ConfigureAwait(false);
-                            }   
-                        }
-                    }
+            if (!await Gvcp.TakeControl(true).ConfigureAwait(false))
+            {
+                if (IsMulticast)
+                {
+                    // Another application controls the camera: just listen to the multicast group
+                    SetupReceiver();
+                    SetupRxThread();
+                    IsStreaming = true;
+                    return true;
+                }
+                Updates?.Invoke(UpdateType.ConnectionIssue, "Could not take the control of the camera");
+                return false;
+            }
+
+            try
+            {
+                if (!(await Gvcp.WriteRegisterAsync(GvcpRegister.GevSCPHostPort, (uint)PortRx).ConfigureAwait(false)).IsSuccess ||
+                    !(await Gvcp.WriteRegisterAsync(GvcpRegister.GevSCDA, Converter.IpToNumber(ip2Send)).ConfigureAwait(false)).IsSuccess)
+                {
+                    Updates?.Invoke(UpdateType.ConnectionIssue, "Could not configure the stream channel");
+                    await Gvcp.LeaveControl().ConfigureAwait(false);
+                    return false;
+                }
+
+                await ConfigurePacketSizeAsync().ConfigureAwait(false);
+
+                var sourcePort = await Gvcp.ReadRegisterAsync(GvcpRegister.GevSCSP).ConfigureAwait(false);
+                SCSPPort = sourcePort.IsSuccess ? (int)(sourcePort.RegisterValue & 0xFFFF) : 0;
+
+                var capabilities = await Gvcp.ReadCapabilitiesAsync().ConfigureAwait(false);
+                IsPacketResendSupported = capabilities.HasFlag(GvcpCapability.PacketResend);
+
+                SetupReceiver();
+                SetupRxThread();
+
+                await SetFeatureIfPresentAsync("TLParamsLocked", 1).ConfigureAwait(false);
+                if (((await acquisitionStart.SetValueAsync(1).ConfigureAwait(false)) as GvcpReply)?.IsSuccess == true)
+                {
+                    IsStreaming = true;
                 }
                 else
                 {
-                    if (IsMulticast)
-                    {
-                        SetupRxThread();
-                        IsStreaming = true;
-                    }
+                    Updates?.Invoke(UpdateType.ConnectionIssue, "AcquisitionStart failed");
+                    await StopStream().ConfigureAwait(false);
                 }
+            }
+            catch (Exception ex)
+            {
+                Updates?.Invoke(UpdateType.ConnectionIssue, ex.Message);
+                await StopStream().ConfigureAwait(false);
             }
             return IsStreaming;
         }
 
         /// <summary>
-        /// Stops the camera stream and leave camera control
+        /// Stops the camera stream (AcquisitionStop) and leaves the camera control
         /// </summary>
-        /// <returns>Is streaming status</returns>
+        /// <returns>Is streaming status (false once stopped)</returns>
         public async Task<bool> StopStream()
         {
-            await Gvcp.WriteRegisterAsync(GvcpRegister.GevSCDA, 0).ConfigureAwait(false);
-            StreamReceiver?.StopReception();
-            if (await Gvcp.LeaveControl().ConfigureAwait(false))
+            try
             {
-                IsStreaming = false;
+                if (Gvcp.IsInControl)
+                {
+                    var acquisitionStop = (await Gvcp.GetRegister(nameof(RegisterName.AcquisitionStop)).ConfigureAwait(false)).pValue;
+                    if (acquisitionStop != null)
+                    {
+                        await acquisitionStop.SetValueAsync(1).ConfigureAwait(false);
+                    }
+                    await SetFeatureIfPresentAsync("TLParamsLocked", 0).ConfigureAwait(false);
+                    await Gvcp.WriteRegisterAsync(GvcpRegister.GevSCDA, 0).ConfigureAwait(false);
+                }
             }
+            catch (Exception ex)
+            {
+                Updates?.Invoke(UpdateType.ConnectionIssue, ex.Message);
+            }
+            StreamReceiver?.StopReception();
+            await Gvcp.LeaveControl().ConfigureAwait(false);
+            IsStreaming = false;
             return IsStreaming;
+        }
+
+        /// <summary>
+        /// Packet size for the stream: the MTU of the interface that receives the stream
+        /// </summary>
+        public uint DefaultPacketSize()
+        {
+            int mtu = NetworkService.GetMtu(RxIP);
+            mtu = Math.Clamp(mtu, 576, 9000);
+            return (uint)(mtu & ~3);
+        }
+
+        private async Task ConfigurePacketSizeAsync()
+        {
+            var current = await Gvcp.ReadRegisterAsync(GvcpRegister.GevSCPSPacketSize).ConfigureAwait(false);
+            uint flags = current.IsSuccess ? current.RegisterValue & 0x7FFF0000 : 0; // keep do-not-fragment/big endian, never fire a test packet
+            await Gvcp.WriteRegisterAsync(GvcpRegister.GevSCPSPacketSize, flags | (Payload & 0xFFFF)).ConfigureAwait(false);
+            var readBack = await Gvcp.ReadRegisterAsync(GvcpRegister.GevSCPSPacketSize).ConfigureAwait(false);
+            if (readBack.IsSuccess && (readBack.RegisterValue & 0xFFFF) != 0)
+            {
+                Payload = readBack.RegisterValue & 0xFFFF;
+            }
+            int mtu = NetworkService.GetMtu(RxIP);
+            if (Payload > mtu)
+            {
+                Updates?.Invoke(UpdateType.ConnectionIssue, $"Packet size {Payload} is bigger than the MTU {mtu}, enable jumbo frames or packets will be fragmented");
+            }
+        }
+
+        private async Task<bool> SetFeatureIfPresentAsync(string name, long value)
+        {
+            try
+            {
+                var pValue = (await Gvcp.GetRegister(name).ConfigureAwait(false)).pValue;
+                if (pValue == null) return false;
+                return ((await pValue.SetValueAsync(value).ConfigureAwait(false)) as GvcpReply)?.IsSuccess == true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         public async Task<long?> GetParameterValue(string parameterName)
@@ -702,6 +796,7 @@ namespace GigeVision.Core.Services
         /// <returns></returns>
         public async Task<bool> SyncParameters(int syncAttempts = 1)
         {
+            await syncLock.WaitAsync().ConfigureAwait(false);
             try
             {
                 if (!await Gvcp.ReadXmlFileAsync(IP))
@@ -718,18 +813,18 @@ namespace GigeVision.Core.Services
             }
             catch (Exception ex)
             {
-                Updates?.Invoke(this, ex.Message);
+                Updates?.Invoke(UpdateType.ConnectionIssue, ex.Message);
+            }
+            finally
+            {
+                syncLock.Release();
             }
             return false;
         }
 
-        private void CalculateSingleRowPayload()
-        {
-            Payload = 8 + 28 + (Width * bytesPerPixel);
-        }
-
         private async void CameraIpChanged(object sender, EventArgs e)
         {
+            cameraParametersCache.Clear();
             await SyncParameters().ConfigureAwait(false);
         }
 
@@ -740,11 +835,9 @@ namespace GigeVision.Core.Services
             Gvcp.CameraIpChanged += CameraIpChanged;
         }
 
-        private int PixelFormatToBytesPerPixel(PixelFormat pixelFormat)
+        private static int PixelFormatToBytesPerPixel(PixelFormat pixelFormat)
         {
-            var rawValue = (int)pixelFormat;
-            var isBitHigh = IsBitSet(rawValue, 20);
-            return isBitHigh ? 2 : 1;
+            return PixelFormatInfo.BytesPerPixel(pixelFormat);
         }
 
         private void SetRxBuffer()
@@ -760,7 +853,7 @@ namespace GigeVision.Core.Services
             }
             else
             {
-                rawBytes = new byte[Width * Height * bytesPerPixel];
+                rawBytes = new byte[PixelFormatInfo.FrameSize(PixelFormat, Width, Height)];
             }
         }
 
@@ -778,7 +871,7 @@ namespace GigeVision.Core.Services
             }
             catch (Exception ex)
             {
-                Updates?.Invoke(this, ex.Message);
+                Updates?.Invoke(UpdateType.ConnectionIssue, ex.Message);
                 return false;
             }
         }
@@ -786,6 +879,9 @@ namespace GigeVision.Core.Services
         private void SetupReceiver()
         {
             StreamReceiver ??= new StreamReceiverBufferswap();
+            StreamReceiver.PacketSize = (int)Payload;
+            StreamReceiver.IsPacketResendEnabled = IsPacketResendEnabled && IsPacketResendSupported;
+            StreamReceiver.PacketResendRequested = (block, first, last, extended) => Gvcp.RequestPacketResend(block, first, last, extended);
             StreamReceiver.RxIP = RxIP;
             StreamReceiver.CameraIP = IP;
             StreamReceiver.CameraSourcePort = SCSPPort;

@@ -6,6 +6,9 @@ using System.Threading.Tasks;
 
 namespace GigeVision.Core
 {
+    /// <summary>
+    /// GenICam port on top of GVCP. Registers are 32 bit big endian; longer nodes use READMEM/WRITEMEM.
+    /// </summary>
     public class GenPort : IPort
     {
         public GenPort(IGvcp gvcp)
@@ -24,19 +27,29 @@ namespace GigeVision.Core
 
             try
             {
-                GvcpReply reply;
-                var addressBytes = GetAddressBytes((long)address, length);
-                Array.Reverse(addressBytes);
-
-                if (length >= 8)
+                uint registerAddress = (uint)address.Value;
+                // READREG only works on aligned 32 bit registers; anything else goes through READMEM
+                if (length == 4 && registerAddress % 4 == 0)
                 {
-                    reply = await Gvcp.ReadMemoryAsync(Gvcp.CameraIp, addressBytes, (ushort)length).ConfigureAwait(false);
+                    return await Gvcp.ReadRegistersAsync(registerAddress).ConfigureAwait(false);
                 }
-                else
+                var aligned = registerAddress & ~3u;
+                int skip = (int)(registerAddress - aligned);
+                var reply = await Gvcp.ReadMemoryAsync(Gvcp.CameraIp, aligned, (int)length + skip).ConfigureAwait(false);
+                if (reply.IsSuccess && skip > 0)
                 {
-                    reply = await Gvcp.ReadRegisterAsync(addressBytes).ConfigureAwait(false);
+                    reply.MemoryValue = reply.MemoryValue.AsSpan(skip, (int)length).ToArray();
                 }
-
+                if (reply.IsSuccess && length <= 4)
+                {
+                    // Small register: expose the big endian value as RegisterValue
+                    uint value = 0;
+                    foreach (var b in reply.MemoryValue)
+                    {
+                        value = (value << 8) | b;
+                    }
+                    reply.RegisterValue = value;
+                }
                 return reply;
             }
             catch (Exception ex)
@@ -45,6 +58,9 @@ namespace GigeVision.Core
             }
         }
 
+        /// <summary>
+        /// Writes a buffer coming from GenICam. Integer buffers come little endian (BitConverter) and are sent big endian.
+        /// </summary>
         public async Task<IReplyPacket> WriteAsync(byte[] pBuffer, long? address, long length)
         {
             if (address is null)
@@ -53,44 +69,23 @@ namespace GigeVision.Core
             }
             try
             {
-                var addressBytes = GetAddressBytes((long)address, length);
-                Array.Reverse(addressBytes);
-                //await Gvcp.TakeControl(false);
-                return await Gvcp.WriteRegisterAsync(addressBytes, BitConverter.ToUInt32(pBuffer)).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                throw new GvcpException(message: "failed to read register.", ex);
-            }
-            finally
-            {
-                //await Gvcp.LeaveControl();
-            }
-        }
-
-        private byte[] GetAddressBytes(Int64 address, Int64 length)
-        {
-            try
-            {
-                switch (length)
+                uint registerAddress = (uint)address.Value;
+                if (length <= 4 && registerAddress % 4 == 0)
                 {
-                    case 2:
-                        return BitConverter.GetBytes((Int16)address);
-
-                    case 4:
-                        return BitConverter.GetBytes((Int32)address);
-
-                    default:
-                        return BitConverter.GetBytes((Int32)address);
+                    var buffer = new byte[4];
+                    Array.Copy(pBuffer, buffer, Math.Min(4, pBuffer.Length));
+                    return await Gvcp.WriteRegistersAsync(new[] { registerAddress }, new[] { BitConverter.ToUInt32(buffer, 0) }).ConfigureAwait(false);
                 }
-            }
-            catch (InvalidCastException ex)
-            {
-                throw new GvcpException(message: "failed to cast address value.", ex);
+                var data = (byte[])pBuffer.Clone();
+                if (length == 8 && BitConverter.IsLittleEndian)
+                {
+                    Array.Reverse(data);
+                }
+                return await Gvcp.WriteMemoryAsync(registerAddress, data).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                throw new GvcpException(message: "failed to address value.", ex);
+                throw new GvcpException(message: "failed to write register.", ex);
             }
         }
     }

@@ -1,4 +1,4 @@
-﻿namespace GigeVision.Core.Enums
+namespace GigeVision.Core.Enums
 {
     /// <summary>
     /// Pixel format of GVSP stream
@@ -274,5 +274,25 @@
         /// GVSP_PIX_RGB16_PACKED
         /// </summary>
         RGB16Packed = 0x02300033,
+
+        /// <summary>
+        /// PFNC Mono10p (10 bit, LSB packed)
+        /// </summary>
+        Mono10p = 0x010A0046,
+
+        /// <summary>
+        /// PFNC Mono12p (12 bit, LSB packed)
+        /// </summary>
+        Mono12p = 0x010C0047,
+
+        /// <summary>
+        /// PFNC name of RGB8Packed
+        /// </summary>
+        RGB8 = 0x02180014,
+
+        /// <summary>
+        /// PFNC name of BGR8Packed
+        /// </summary>
+        BGR8 = 0x02180015,
     }
 }

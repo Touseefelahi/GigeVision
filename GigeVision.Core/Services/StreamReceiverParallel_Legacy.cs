@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 
 namespace GigeVision.Core.Services
 {
+    [System.Obsolete("Experimental receiver kept for reference. Use StreamReceiverBufferswap or StreamReceiverParallel")]
     public class StreamReceiverParallel_Legacy : StreamReceiverBase
     {
         private int arrayIndex = 0;

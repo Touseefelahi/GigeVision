@@ -1,0 +1,622 @@
+using GigeVision.Core.Enums;
+using GigeVision.Core.Models;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
+
+namespace GigeVision.Core.Services
+{
+    /// <summary>
+    /// Rebuilds GVSP blocks from packets. It is independent from sockets (so it can be unit tested) and thread safe:
+    /// several receive threads may call <see cref="Process"/> at the same time.
+    /// <para>
+    /// Payload packets are copied straight to their place in a pooled frame buffer (offset = (packet id - 1) * packet payload),
+    /// so packets may arrive in any order. Several blocks can be in flight at once (late resends, reordering).
+    /// Missing packets are asked again with PACKETRESEND when <see cref="PacketResendEnabled"/> is set.
+    /// </para>
+    /// </summary>
+    public sealed class GvspFrameAssembler
+    {
+        private const int RecentBlockCount = 32;
+        private readonly FrameBufferPool pool = new();
+        private readonly Slot[] slots;
+        private readonly object tableLock = new();
+        private readonly ulong[] recentBlocks = new ulong[RecentBlockCount];
+        private readonly object recentLock = new();
+        private int recentIndex;
+        private int learnedPayloadSize;
+        private long lastFrameSize;
+        private GvspImageInfo lastImageInfo;
+
+        /// <summary>
+        /// Creates an assembler that can hold <paramref name="slotCount"/> blocks in flight
+        /// </summary>
+        public GvspFrameAssembler(int slotCount = 8)
+        {
+            if (slotCount < 2) throw new ArgumentOutOfRangeException(nameof(slotCount), "At least 2 slots are needed");
+            slots = new Slot[slotCount];
+            for (int i = 0; i < slots.Length; i++)
+            {
+                slots[i] = new Slot();
+            }
+        }
+
+        /// <summary>
+        /// GevSCPSPacketSize: size of the IP packets the camera sends (IP + UDP + GVSP header + payload).
+        /// Only used as a first guess, the real payload size is learned from the packets. 0 = learn only.
+        /// </summary>
+        public int PacketSize { get; set; }
+
+        /// <summary>
+        /// Frames missing more packets than this are dropped, otherwise delivered with <see cref="GvspFrame.MissingPackets"/> set
+        /// </summary>
+        public int MissingPacketTolerance { get; set; }
+
+        /// <summary>
+        /// Ask missing packets again with PACKETRESEND through <see cref="ResendRequested"/>
+        /// </summary>
+        public bool PacketResendEnabled { get; set; }
+
+        /// <summary>
+        /// Time to wait for packets of a block before asking them again
+        /// </summary>
+        public int ResendTimeoutMilliseconds { get; set; } = 30;
+
+        /// <summary>
+        /// How many PACKETRESEND rounds per block before giving up
+        /// </summary>
+        public int MaxResendRounds { get; set; } = 3;
+
+        /// <summary>
+        /// An incomplete block with no new packet for this long is closed (dropped or delivered as incomplete)
+        /// </summary>
+        public int FrameTimeoutMilliseconds { get; set; } = 500;
+
+        /// <summary>
+        /// Called with (block id, first packet id, last packet id, extended id) to ask packets again
+        /// </summary>
+        public Action<ulong, uint, uint, bool>? ResendRequested { get; set; }
+
+        /// <summary>
+        /// Called with every finished frame. The receiver owns the frame and must call <see cref="Release"/> when done.
+        /// </summary>
+        public Action<GvspFrame>? FrameCompleted { get; set; }
+
+        /// <summary>
+        /// Called with (block id, missing packets) for dropped frames
+        /// </summary>
+        public Action<ulong, int>? FrameDropped { get; set; }
+
+        /// <summary>Last image leader seen</summary>
+        public GvspImageInfo LastImageInfo => lastImageInfo;
+
+        /// <summary>Stream uses extended ids</summary>
+        public bool IsExtendedId { get; private set; }
+
+        /// <summary>Payload bytes per data packet (learned)</summary>
+        public int PayloadSizePerPacket => learnedPayloadSize > 0 ? learnedPayloadSize : ConfiguredPayloadSize(IsExtendedId);
+
+        /// <summary>Statistics</summary>
+        public long PacketsReceived;
+
+        /// <summary>Packets that were not GVSP or had an error status</summary>
+        public long InvalidPackets;
+
+        /// <summary>Packets received twice or after their block was closed</summary>
+        public long DuplicatePackets;
+
+        /// <summary>Packets asked again</summary>
+        public long PacketsRequested;
+
+        /// <summary>Packets received with the PACKET_RESEND status</summary>
+        public long PacketsRecovered;
+
+        /// <summary>Frames delivered</summary>
+        public long FramesCompleted;
+
+        /// <summary>Frames delivered with missing packets</summary>
+        public long FramesIncomplete;
+
+        /// <summary>Frames dropped</summary>
+        public long FramesDropped;
+
+        /// <summary>
+        /// Gives a frame buffer back to the pool
+        /// </summary>
+        public void Release(GvspFrame frame)
+        {
+            pool.Return(frame.Buffer);
+            frame.Buffer = Array.Empty<byte>();
+        }
+
+        /// <summary>
+        /// Feeds one UDP datagram
+        /// </summary>
+        public void Process(ReadOnlySpan<byte> datagram)
+        {
+            if (!GvspPacket.TryParse(datagram, out var packet))
+            {
+                Interlocked.Increment(ref InvalidPackets);
+                return;
+            }
+            Interlocked.Increment(ref PacketsReceived);
+            if (((ushort)packet.Status & 0x8000) != 0)
+            {
+                // Error answer to a resend (packet unavailable...): the block will time out
+                Interlocked.Increment(ref InvalidPackets);
+                return;
+            }
+            if (!packet.IsExtendedId && packet.BlockId == 0)
+            {
+                // Block id 0 is reserved (test packets)
+                return;
+            }
+            IsExtendedId = packet.IsExtendedId;
+            ulong blockId = packet.BlockId;
+            if (IsRecentlyClosed(blockId))
+            {
+                Interlocked.Increment(ref DuplicatePackets);
+                return;
+            }
+
+            long now = Stopwatch.GetTimestamp();
+            List<Action>? callbacks = null;
+            var slot = GetOrCreateSlot(blockId, now, ref callbacks);
+            if (slot != null)
+            {
+                lock (slot.Sync)
+                {
+                    if (slot.Active && slot.BlockId == blockId)
+                    {
+                        slot.Extended = packet.IsExtendedId;
+                        slot.LastTicks = now;
+                        switch (packet.Format)
+                        {
+                            case GvspPacketFormat.Leader:
+                                OnLeader(slot, packet);
+                                break;
+
+                            case GvspPacketFormat.Payload:
+                                OnPayload(slot, packet);
+                                break;
+
+                            case GvspPacketFormat.Trailer:
+                                slot.HasTrailer = true;
+                                slot.Expected = (int)(packet.PacketId - 1);
+                                break;
+                        }
+                        Evaluate(slot, now, ref callbacks);
+                    }
+                }
+            }
+            Run(callbacks);
+        }
+
+        /// <summary>
+        /// Handles timeouts: asks missing packets again and closes blocks that stopped receiving. Call it every few ms.
+        /// </summary>
+        public void Poll()
+        {
+            long now = Stopwatch.GetTimestamp();
+            List<Action>? callbacks = null;
+            foreach (var slot in slots)
+            {
+                lock (slot.Sync)
+                {
+                    if (!slot.Active) continue;
+                    long idle = ElapsedMs(slot.LastTicks, now);
+                    if (idle >= FrameTimeoutMilliseconds)
+                    {
+                        Close(slot, ref callbacks);
+                        continue;
+                    }
+                    if (PacketResendEnabled && slot.ResendRounds < MaxResendRounds && now >= slot.ResendDeadline && idle >= ResendTimeoutMilliseconds)
+                    {
+                        // Nothing came for a while: the end of the block (or the trailer) is lost
+                        RequestMissing(slot, now, ref callbacks, includeTail: true);
+                    }
+                    else if (!PacketResendEnabled && slot.HasTrailer)
+                    {
+                        Close(slot, ref callbacks);
+                    }
+                    else if (PacketResendEnabled && slot.ResendRounds >= MaxResendRounds && now >= slot.ResendDeadline)
+                    {
+                        Close(slot, ref callbacks);
+                    }
+                }
+            }
+            Run(callbacks);
+        }
+
+        /// <summary>
+        /// Drops every block in flight (stream stop)
+        /// </summary>
+        public void Reset()
+        {
+            lock (tableLock)
+            {
+                foreach (var slot in slots)
+                {
+                    lock (slot.Sync)
+                    {
+                        if (slot.Active)
+                        {
+                            pool.Return(slot.Buffer);
+                            slot.Clear();
+                        }
+                    }
+                }
+            }
+        }
+
+        private static long ElapsedMs(long from, long to) => (to - from) * 1000 / Stopwatch.Frequency;
+
+        private static void Run(List<Action>? callbacks)
+        {
+            if (callbacks == null) return;
+            foreach (var callback in callbacks)
+            {
+                callback();
+            }
+        }
+
+        private int ConfiguredPayloadSize(bool extended)
+        {
+            if (PacketSize <= 0) return 0;
+            return PacketSize - 20 - 8 - (extended ? GvspPacket.ExtendedHeaderLength : GvspPacket.StandardHeaderLength);
+        }
+
+        private Slot? GetOrCreateSlot(ulong blockId, long now, ref List<Action>? callbacks)
+        {
+            lock (tableLock)
+            {
+                Slot? free = null;
+                Slot? oldest = null;
+                foreach (var slot in slots)
+                {
+                    if (slot.Active)
+                    {
+                        if (slot.BlockId == blockId) return slot;
+                        if (oldest == null || slot.FirstTicks < oldest.FirstTicks) oldest = slot;
+                    }
+                    else
+                    {
+                        free ??= slot;
+                    }
+                }
+                if (free == null)
+                {
+                    // All slots busy: the oldest block will not complete any more
+                    lock (oldest!.Sync)
+                    {
+                        Close(oldest, ref callbacks);
+                    }
+                    free = oldest;
+                }
+                lock (free.Sync)
+                {
+                    free.Clear();
+                    free.Active = true;
+                    free.BlockId = blockId;
+                    free.FirstTicks = now;
+                    free.LastTicks = now;
+                    free.ResendDeadline = now;
+                }
+                return free;
+            }
+        }
+
+        private void OnLeader(Slot slot, GvspPacket packet)
+        {
+            slot.HasLeader = true;
+            if (packet.TryReadImageLeader(out var info))
+            {
+                slot.Info = info;
+                slot.DataLength = info.ImageSize;
+                lastImageInfo = info;
+            }
+            else if (packet.TryReadRawDataLeader(out var timestamp, out var payloadSize))
+            {
+                slot.Info = new GvspImageInfo { PayloadType = (ushort)GvspPayloadType.RawData, Timestamp = timestamp };
+                slot.DataLength = payloadSize;
+            }
+            else
+            {
+                slot.Info = new GvspImageInfo { PayloadType = packet.PayloadType };
+            }
+            if (slot.DataLength > 0)
+            {
+                EnsureCapacity(slot, slot.DataLength);
+                int payloadSize = PayloadSizePerPacket;
+                if (payloadSize > 0 && !slot.HasTrailer)
+                {
+                    slot.Expected = (int)((slot.DataLength + payloadSize - 1) / payloadSize);
+                }
+            }
+        }
+
+        private void OnPayload(Slot slot, GvspPacket packet)
+        {
+            uint packetId = packet.PacketId;
+            if (packetId == 0)
+            {
+                return;
+            }
+            var data = packet.Body;
+            int length = data.Length;
+            if (length > learnedPayloadSize)
+            {
+                // The biggest payload seen is the payload size of every packet except the last one
+                learnedPayloadSize = length;
+            }
+            int payloadSize = PayloadSizePerPacket;
+            long offset = (long)(packetId - 1) * payloadSize;
+            long end = offset + length;
+            if (slot.DataLength > 0 && end > slot.DataLength)
+            {
+                // Last packet can be padded by the device: keep only the image bytes
+                end = Math.Max(offset, slot.DataLength);
+                length = (int)(end - offset);
+            }
+            if (!slot.TrySetReceived(packetId))
+            {
+                Interlocked.Increment(ref DuplicatePackets);
+                return;
+            }
+            EnsureCapacity(slot, end);
+            data.Slice(0, length).CopyTo(slot.Buffer.AsSpan((int)offset, length));
+            slot.Received++;
+            if (end > slot.WrittenEnd) slot.WrittenEnd = end;
+            if (packet.Status == GvcpStatus.GEV_STATUS_PACKET_RESEND)
+            {
+                slot.Resent++;
+                Interlocked.Increment(ref PacketsRecovered);
+            }
+            if (!slot.HasTrailer && slot.HasLeader && slot.DataLength > 0 && payloadSize > 0)
+            {
+                slot.Expected = (int)((slot.DataLength + payloadSize - 1) / payloadSize);
+            }
+        }
+
+        private void EnsureCapacity(Slot slot, long needed)
+        {
+            if (slot.Buffer != null && slot.Buffer.Length >= needed)
+            {
+                return;
+            }
+            long size = Math.Max(needed, slot.DataLength > 0 ? slot.DataLength : lastFrameSize);
+            if (size > int.MaxValue) throw new InvalidOperationException("Frame too big");
+            var buffer = pool.Rent((int)size);
+            if (slot.Buffer != null)
+            {
+                slot.Buffer.AsSpan(0, (int)Math.Min(slot.WrittenEnd, slot.Buffer.Length)).CopyTo(buffer);
+                pool.Return(slot.Buffer);
+            }
+            slot.Buffer = buffer;
+        }
+
+        private void Evaluate(Slot slot, long now, ref List<Action>? callbacks)
+        {
+            if (slot.Expected >= 0 && slot.Received >= slot.Expected && (slot.HasTrailer || slot.HasLeader))
+            {
+                Close(slot, ref callbacks);
+                return;
+            }
+            if (slot.HasTrailer && slot.Expected >= 0 && slot.Received < slot.Expected)
+            {
+                if (PacketResendEnabled && slot.ResendRounds < MaxResendRounds)
+                {
+                    if (now >= slot.ResendDeadline)
+                    {
+                        RequestMissing(slot, now, ref callbacks, includeTail: false);
+                    }
+                }
+                else if (!PacketResendEnabled)
+                {
+                    Close(slot, ref callbacks);
+                }
+            }
+        }
+
+        private void RequestMissing(Slot slot, long now, ref List<Action>? callbacks, bool includeTail)
+        {
+            var handler = ResendRequested;
+            slot.ResendRounds++;
+            slot.ResendDeadline = now + (ResendTimeoutMilliseconds * Stopwatch.Frequency / 1000);
+            if (handler == null) return;
+
+            int last = slot.Expected >= 0 ? slot.Expected : (int)slot.MaxPacketId;
+            var ranges = new List<(uint first, uint last)>();
+            if (!slot.HasLeader && lastImageInfo.Width == 0)
+            {
+                ranges.Add((0, 0));
+            }
+            uint start = 0;
+            for (uint id = 1; id <= last; id++)
+            {
+                bool missing = !slot.IsReceived(id);
+                if (missing && start == 0) start = id;
+                if (!missing && start != 0)
+                {
+                    ranges.Add((start, id - 1));
+                    start = 0;
+                }
+                if (ranges.Count >= 64) break;
+            }
+            if (start != 0) ranges.Add((start, (uint)last));
+            if (includeTail && !slot.HasTrailer)
+            {
+                // Ask the trailer too (and any packet after the last one we know of)
+                uint tailFirst = (uint)last + 1;
+                uint tailLast = slot.Expected >= 0 ? (uint)slot.Expected + 1 : tailFirst;
+                if (ranges.Count > 0 && ranges[^1].last + 1 == tailFirst)
+                {
+                    ranges[^1] = (ranges[^1].first, tailLast);
+                }
+                else
+                {
+                    ranges.Add((tailFirst, tailLast));
+                }
+            }
+            if (ranges.Count == 0) return;
+            ulong blockId = slot.BlockId;
+            bool extended = slot.Extended;
+            foreach (var range in ranges)
+            {
+                Interlocked.Add(ref PacketsRequested, range.last - range.first + 1);
+            }
+            (callbacks ??= new()).Add(() =>
+            {
+                foreach (var range in ranges)
+                {
+                    handler(blockId, range.first, range.last, extended);
+                }
+            });
+        }
+
+        /// <summary>
+        /// Closes a block: delivers it (complete or within tolerance) or drops it. Must hold slot.Sync.
+        /// </summary>
+        private void Close(Slot slot, ref List<Action>? callbacks)
+        {
+            if (!slot.Active) return;
+            ulong blockId = slot.BlockId;
+            int expected = slot.Expected;
+            if (expected < 0 && slot.DataLength > 0 && PayloadSizePerPacket > 0)
+            {
+                expected = (int)((slot.DataLength + PayloadSizePerPacket - 1) / PayloadSizePerPacket);
+            }
+            if (expected < 0) expected = (int)slot.MaxPacketId;
+            int missing = Math.Max(0, expected - slot.Received);
+            RememberClosed(blockId);
+
+            if (slot.Received == 0 || missing > MissingPacketTolerance || slot.Buffer == null)
+            {
+                pool.Return(slot.Buffer);
+                slot.Clear();
+                Interlocked.Increment(ref FramesDropped);
+                var dropped = FrameDropped;
+                if (dropped != null)
+                {
+                    (callbacks ??= new()).Add(() => dropped(blockId, missing));
+                }
+                return;
+            }
+
+            var info = slot.HasLeader ? slot.Info : lastImageInfo;
+            long length = slot.DataLength > 0 ? slot.DataLength : slot.WrittenEnd;
+            lastFrameSize = length;
+            var frame = new GvspFrame(slot.Buffer, (int)length)
+            {
+                BlockId = blockId,
+                Timestamp = info.Timestamp,
+                PixelFormat = info.PixelFormat,
+                Width = info.Width,
+                Height = info.Height,
+                OffsetX = info.OffsetX,
+                OffsetY = info.OffsetY,
+                PayloadType = info.PayloadType,
+                PacketCount = expected,
+                MissingPackets = missing,
+                ResentPackets = slot.Resent,
+                HasLeader = slot.HasLeader,
+            };
+            slot.Buffer = null;
+            slot.Clear();
+            Interlocked.Increment(ref FramesCompleted);
+            if (missing > 0) Interlocked.Increment(ref FramesIncomplete);
+            var completed = FrameCompleted;
+            if (completed != null)
+            {
+                (callbacks ??= new()).Add(() => completed(frame));
+            }
+            else
+            {
+                pool.Return(frame.Buffer);
+            }
+        }
+
+        private void RememberClosed(ulong blockId)
+        {
+            lock (recentLock)
+            {
+                recentBlocks[recentIndex] = blockId;
+                recentIndex = (recentIndex + 1) % RecentBlockCount;
+            }
+        }
+
+        private bool IsRecentlyClosed(ulong blockId)
+        {
+            lock (recentLock)
+            {
+                for (int i = 0; i < RecentBlockCount; i++)
+                {
+                    if (recentBlocks[i] == blockId && blockId != 0) return true;
+                }
+            }
+            return false;
+        }
+
+        private sealed class Slot
+        {
+            public readonly object Sync = new();
+            public bool Active;
+            public ulong BlockId;
+            public byte[]? Buffer;
+            public long DataLength;
+            public long WrittenEnd;
+            public ulong[] Bitmap = new ulong[64];
+            public int Received;
+            public int Expected = -1;
+            public uint MaxPacketId;
+            public bool HasLeader;
+            public bool HasTrailer;
+            public bool Extended;
+            public GvspImageInfo Info;
+            public long FirstTicks;
+            public long LastTicks;
+            public long ResendDeadline;
+            public int ResendRounds;
+            public int Resent;
+
+            public bool TrySetReceived(uint packetId)
+            {
+                int word = (int)(packetId >> 6);
+                if (word >= Bitmap.Length)
+                {
+                    Array.Resize(ref Bitmap, Math.Max(word + 1, Bitmap.Length * 2));
+                }
+                ulong mask = 1UL << (int)(packetId & 63);
+                if ((Bitmap[word] & mask) != 0) return false;
+                Bitmap[word] |= mask;
+                if (packetId > MaxPacketId) MaxPacketId = packetId;
+                return true;
+            }
+
+            public bool IsReceived(uint packetId)
+            {
+                int word = (int)(packetId >> 6);
+                return word < Bitmap.Length && (Bitmap[word] & (1UL << (int)(packetId & 63))) != 0;
+            }
+
+            public void Clear()
+            {
+                Active = false;
+                BlockId = 0;
+                Buffer = null;
+                DataLength = 0;
+                WrittenEnd = 0;
+                Array.Clear(Bitmap);
+                Received = 0;
+                Expected = -1;
+                MaxPacketId = 0;
+                HasLeader = false;
+                HasTrailer = false;
+                Info = default;
+                ResendRounds = 0;
+                Resent = 0;
+            }
+        }
+    }
+}

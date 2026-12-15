@@ -1,4 +1,4 @@
-﻿using Crc;
+using Crc;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -17,6 +17,11 @@ namespace GigeVision.Core
         /// <returns>Status</returns>
         public static bool AllowAppThroughFirewall()
         {
+            if (!OperatingSystem.IsWindows())
+            {
+                // netsh only exists on Windows
+                return false;
+            }
             string appFullPath = Process.GetCurrentProcess().MainModule.FileName;
             string appName = Path.GetFileNameWithoutExtension(appFullPath);
 
@@ -188,6 +193,54 @@ namespace GigeVision.Core
             return mostSuitableIp != null
                 ? mostSuitableIp.Address.ToString()
                 : "";
+        }
+
+        /// <summary>
+        /// The local IP the OS uses to reach <paramref name="destinationIp"/> (no packet is sent).
+        /// This is the right receive address on machines with several network cards.
+        /// </summary>
+        public static string GetLocalIpForDestination(string destinationIp, int port = 3956)
+        {
+            try
+            {
+                using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                socket.Connect(IPAddress.Parse(destinationIp), port);
+                return ((IPEndPoint)socket.LocalEndPoint!).Address.ToString();
+            }
+            catch (Exception)
+            {
+                return string.Empty;
+            }
+        }
+
+        /// <summary>
+        /// MTU of the interface that owns <paramref name="localIp"/>, 1500 when unknown
+        /// </summary>
+        public static int GetMtu(string localIp)
+        {
+            try
+            {
+                if (!IPAddress.TryParse(localIp, out var address))
+                {
+                    return 1500;
+                }
+                foreach (var network in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    var properties = network.GetIPProperties();
+                    foreach (var unicast in properties.UnicastAddresses)
+                    {
+                        if (unicast.Address.Equals(address))
+                        {
+                            var mtu = properties.GetIPv4Properties()?.Mtu ?? 1500;
+                            return mtu > 0 ? mtu : 1500;
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return 1500;
         }
 
         private static string RunCommand(string command)
