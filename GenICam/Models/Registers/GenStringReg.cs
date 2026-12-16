@@ -171,6 +171,12 @@ namespace GenICam
         /// <returns>A <see cref="Task{TResult}"/> representing the result of the asynchronous operation.</returns>
         public async Task<IReplyPacket> SetAsync(byte[] pBuffer, long length)
         {
+            // Text must go out in order; IPort.WriteAsync swaps 4 and 8 byte buffers as if they were integers
+            if (GenPort is IBytePort bytePort)
+            {
+                return await bytePort.WriteBytesAsync(pBuffer, Address);
+            }
+
             return await GenPort.WriteAsync(pBuffer, Address, length);
         }
 
