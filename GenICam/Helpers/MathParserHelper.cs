@@ -1,9 +1,8 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
-using org.mariuszgromada.math.mxparser;
 
 namespace GenICam
 {
@@ -49,70 +48,12 @@ namespace GenICam
         {
             try
             {
-                if (experssion.Contains("?"))
-                {
-                    var ternaryData = SeparateTernaryExpressions(experssion);
-                    experssion = $"if({GetBracketed(ternaryData[0])}, {CalculateExpression(GetBracketed(ternaryData[1]))}, {CalculateExpression(GetBracketed(ternaryData[2]))})";
-                }
-
-                return new Expression(experssion).calculate();
+                return FormulaEvaluator.Evaluate(experssion);
             }
             catch (Exception ex)
             {
-
-                throw new GenICamException(message: "XMath parser has failed to calculate formula", ex);
+                throw new GenICamException(message: $"Failed to calculate formula {experssion}", ex);
             }
-        }
-
-        private static List<string> SeparateTernaryExpressions(string expression)
-        {
-            StringBuilder builder = new StringBuilder();
-            string condition = String.Empty;
-            string trueCondition = String.Empty;
-            string falseCondition = String.Empty;
-
-            bool firstConditionFound = false;
-            var parenthesis = 0;
-            for (int i = 0; i < expression.Length; ++i) {
-                char ch = expression[i];
-
-                if (ch == '(')
-                {
-                    parenthesis++;
-                }
-                else if (ch == ')')
-                {
-                    parenthesis--;
-                }
-                else if (ch == '?' && !firstConditionFound)
-                { 
-                    for (var w = parenthesis; w > 0; w--)
-                    {
-                        builder.Append(")");
-                    }
-
-                    condition = builder.ToString();
-                    builder.Clear();
-                    firstConditionFound = true;
-                    parenthesis = 0;
-                    continue;
-                }
-                else if (ch == ':' && parenthesis == 0)
-                {
-                    trueCondition = builder.ToString();
-                    builder.Clear();
-                    continue;
-                }
-                builder.Append(ch);
-            }
-
-            if (parenthesis > 0) 
-            {
-                Console.Write("a");
-            }
-
-            falseCondition = builder.ToString();
-            return new List<string> { condition, trueCondition, falseCondition };
         }
 
         /// <summary>
@@ -160,15 +101,7 @@ namespace GenICam
         /// <returns>A formated expression.</returns>
         public static string FormatExpression(string formula)
         {
-            formula = formula.Replace(" ", string.Empty);
-
-            return formula.Replace("0x", "h.")
-                .Replace("|", "@|")
-                .Replace("&", "@&")
-                .Replace("~", "@~")
-                .Replace("^", "@^")
-                .Replace("<<", "@<<")
-                .Replace(">>", "@>>");
+            return formula.Replace(" ", string.Empty);
         }
 
         /// <summary>

@@ -4,7 +4,6 @@ using GenICam;
 using GigeVision.Core;
 using GigeVision.Core.Models;
 using System.Collections.Generic;
-using org.mariuszgromada.math.mxparser;
 using System.Linq;
 using System.IO;
 using System;
