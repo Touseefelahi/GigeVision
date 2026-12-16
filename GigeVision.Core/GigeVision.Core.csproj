@@ -1,23 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
-    <Authors>Touseef Elahi</Authors>
-    <Company>Stira.sa</Company>
+    <TargetFrameworks>net6.0;net8.0;net10.0</TargetFrameworks>
+    <PackageId>GigeVision.Core</PackageId>
     <Product>GigeVision</Product>
-    <Description>
-      Simple GigE Vision Implementation
-    </Description>
+    <Description>GigE Vision for .NET: camera discovery, GVCP control, GVSP streaming with packet resend, and GenICam features</Description>
     <PackageTags>GigeVision, GeniCam, GVSP, GVCP</PackageTags>
     <PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <Version>3.0.0</Version>
     <PackageLicenseFile>License.txt</PackageLicenseFile>
-    <PackageIcon>gige.png</PackageIcon>
-    <PackageIconUrl />
     <Platforms>x64</Platforms>
     <PackageReleaseNotes>
-      3.0.0: .NET 10 only. GVCP request/ack matching, retries and pending ack. New GVSP receiver with extended IDs,
+      3.0.0: Targets .NET 6, 8 and 10. GVCP request/ack matching, retries and pending ack. New GVSP receiver with extended IDs,
       24/32 bit packet IDs, packet resend, multi core reception. Unicast discovery, configurable GVCP port.
       Correct XML URL parsing (Local/File/http, SchemaVersion), PFNC based pixel sizes, AcquisitionStop on StopStream.
       2.7.3: .net10.0 support added
@@ -34,14 +29,9 @@
     </PackageReleaseNotes>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Configurations>Debug;Release;PublishLocally</Configurations>
-    <PackageProjectUrl>https://github.com/Touseefelahi/GigeVision</PackageProjectUrl>
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="gige.png">
-      <Pack>True</Pack>
-      <PackagePath></PackagePath>
-    </None>
     <None Include="Licenses\License.txt">
       <Pack>True</Pack>
       <PackagePath></PackagePath>

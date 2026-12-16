@@ -1,5 +1,5 @@
 # GigeVision
-GigE Vision implementation in C#: GVCP (control), GVSP (streaming) and GenICam (camera features), for .NET 10.
+GigE Vision implementation in C#: GVCP (control), GVSP (streaming) and GenICam (camera features), for .NET 6, 8 and 10 (GigeVision.Avalonia needs .NET 8 or newer).
 
 ## What is in version 3
 
@@ -25,7 +25,7 @@ GigE Vision implementation in C#: GVCP (control), GVSP (streaming) and GenICam (
 | GigeVisionLibrary.Test.Console | console sample: receives the stream and prints fps and losses |
 | GigeVision.Tests, GenICam.Tests | unit tests, and end to end tests against a software camera (GigeVision.Tests/Simulator) |
 
-Run the tests with `dotnet test GigeVision.Tests`. The console sample takes `[camera ip] [seconds] [gvcp port]`.
+Run the tests with `dotnet test GigeVision.Tests` (add `-p:TestAllFrameworks=true` to run them on .NET 6, 8 and 10). The console sample takes `[camera ip] [seconds] [gvcp port]`.
 
 ## Streaming in a few lines
 
@@ -115,3 +115,14 @@ Once the frame is fully received the FrameReady event will be invoked
 Simple WPF app example is here https://github.com/Touseefelahi/GigeVision/blob/master/GigeVisionLibrary.Test.Wpf/MainWindow.xaml.cs
 
 There are some issues with the namespaces it is conflicting Services and Models, it will be fixed someday
+
+## Releasing to NuGet
+
+The `NuGet` GitHub Action builds, tests and packs GigeVision.Core, GenICam, GigeVision.OpenCV, GigeVision.Avalonia
+and Gige.DeviceControl.Wpf. It publishes to nuget.org with Trusted Publishing:
+a nuget.org policy for this repository and the workflow file `nuget.yml`, and the `NUGET_USER` secret (the nuget.org
+profile name). No API key is stored.
+
+- Tag a release: `git tag v3.0.1 && git push origin v3.0.1` publishes every package as 3.0.1.
+- Or run the workflow by hand (Actions > NuGet > Run workflow) with a version, or with no version to use the
+  `<Version>` in each .csproj. Versions that are already on the feed are skipped.

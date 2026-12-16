@@ -239,8 +239,13 @@ namespace GenICam
 
             private static long ToLong(double value)
             {
-                // Values above long.MaxValue (unsigned 64 bit registers) keep their bit pattern
+                // Values above long.MaxValue (unsigned 64 bit registers) keep their bit pattern.
+                // Out of range values are clamped here, because .NET 8 and older do not saturate
+                // double to integer casts (.NET 9 and newer do), so the result would differ per runtime.
+                if (double.IsNaN(value)) return 0;
+                if (value >= 18446744073709551615.0) return -1; // 2^64 and up: all bits set
                 if (value >= 9.2233720368547758E18) return unchecked((long)(ulong)value);
+                if (value <= -9.2233720368547758E18) return long.MinValue;
                 return (long)value;
             }
 

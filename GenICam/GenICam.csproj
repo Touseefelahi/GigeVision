@@ -1,13 +1,17 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net6.0;net8.0;net10.0</TargetFrameworks>
     <Platforms>x64</Platforms>
+    <PackageId>GenICam</PackageId>
+    <Product>GenICam</Product>
+    <Description>GenICam XML parser and feature model for .NET (integers, floats, enums, commands, SwissKnife formulas), used by GigeVision.Core</Description>
+    <PackageTags>GenICam, GigeVision, machine vision, camera</PackageTags>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <Version>3.0.0</Version>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
 	  <PackageReleaseNotes>
-      3.0.0: .NET 10 only
+      3.0.0: Targets .NET 6, 8 and 10. Built-in formula evaluator (no mXparser)
       2.3.1: 	Added support for .net10.0
       2.3: Improved XML parsing
       2.2: 	Version Update
