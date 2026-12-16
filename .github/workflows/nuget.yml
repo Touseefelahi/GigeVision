@@ -26,6 +26,86 @@ on:
         required: false
         default: ''
       publish:
+        description: 'Push the packages to the feed'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  # The library projects that become packages
+  PACKAGES: >-
+    GenICam/GenICam.csproj
+    GigeVision.Core/GigeVision.Core.csproj
+    GigeVision.OpenCV/GigeVision.OpenCV.csproj
+    GigeVision.Avalonia/GigeVision.Avalonia.csproj
+    DeviceControl.Wpf/DeviceControl.Wpf.csproj
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          # 6 and 8 are only needed to run the tests on every target the packages support
+          dotnet-version: |
+            6.0.x
+            8.0.x
+            10.0.x
+
+      - name: Work out the version
+        id: version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="${INPUT_VERSION#v}"
+          fi
+          if [ -n "$VERSION" ] && ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::'$VERSION' is not a valid package version (expected something like 3.0.1 or 3.1.0-beta1)"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version: ${VERSION:-from each .csproj}"
+
+      - name: Restore
+        run: dotnet restore GigeVision.sln -p:TestAllFrameworks=true
+
+      - name: Build
+        run: dotnet build GigeVision.sln -c Release --no-restore -p:TestAllFrameworks=true -p:GeneratePackageOnBuild=false
+
+      - name: Test (.NET 6, 8 and 10)
+        run: |
+          dotnet test GigeVision.Tests -c Release --no-build -p:TestAllFrameworks=true
+          dotnet test GenICam.Tests -c Release --no-build -p:TestAllFrameworks=true
+
+      - name: Pack
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          VERSION_ARG=""
+          if [ -n "$VERSION" ]; then VERSION_ARG="-p:Version=$VERSION"; fi
+          for project in $PACKAGES; do
+            dotnet pack "$project" -c Release -o artifacts -p:GeneratePackageOnBuild=false $VERSION_ARG
+          done
+          ls -l artifacts
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: artifacts/*
+          if-no-files-found: error
+
+  publish:
     needs: build
     if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true')
     runs-on: ubuntu-latest
