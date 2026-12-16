@@ -6,13 +6,15 @@ Pushes to master and pull requests only build, test and pack. Nothing is publish
 
 ## Publish a release
 
-There are two ways:
+Each package has its own `<Version>` in its .csproj. Bump only the packages that changed, merge, then:
 
-- **Tag a release.** `git tag v3.0.1 && git push origin v3.0.1` publishes every package as 3.0.1.
-- **Run the workflow by hand.** Actions > NuGet > Run workflow. Type a version (for example `3.0.1` or `3.1.0-beta1`),
-  or leave it empty to use the `<Version>` in each .csproj. Untick "Push the packages" to only test the nuget.org login.
+- **Tag a release.** `git tag v3.0.1 && git push origin v3.0.1`. Every package keeps the version in its .csproj.
+  The tag must match the version of GigeVision.Core, otherwise the run stops before anything is published.
+- **Run the workflow by hand.** Actions > NuGet > Run workflow. Leave the version empty to use the `<Version>` in
+  each .csproj (same as a tag). Only a version you type (for example `3.1.0-beta1`) is forced on every package.
+  Untick "Push the packages" to only test the nuget.org login.
 
-Versions that are already on nuget.org are skipped, so running it twice is safe.
+Versions that are already on nuget.org are skipped, so packages you did not bump are left alone and running it twice is safe.
 
 ## How publishing is set up
 

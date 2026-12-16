@@ -12,8 +12,8 @@
     <Product>Gige.DeviceControl.Wpf</Product>
     <Description>WPF device feature tree for GigE Vision cameras: browse and edit every GenICam feature</Description>
     <PackageTags>GigeVision, GenICam, WPF, device control</PackageTags>
-    <Version>1.1.0</Version>
-    <PackageReleaseNotes>1.1.0: Targets .NET 6, 8 and 10 (Windows), built on GigeVision.Core 3</PackageReleaseNotes>
+    <Version>3.0.0</Version>
+    <PackageReleaseNotes>3.0.0: Same as 1.1.0, version lined up with GigeVision.Core 3. 1.1.0: Targets .NET 6, 8 and 10 (Windows), built on GigeVision.Core 3</PackageReleaseNotes>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <Platforms>AnyCPU;x64</Platforms>
   </PropertyGroup>
