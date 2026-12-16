@@ -119,8 +119,9 @@ There are some issues with the namespaces it is conflicting Services and Models,
 ## Releasing to NuGet
 
 The `NuGet` GitHub Action builds, tests and packs GigeVision.Core, GenICam, GigeVision.OpenCV, GigeVision.Avalonia
-and Gige.DeviceControl.Wpf. It needs the `NUGET_API_KEY` secret. The feed is nuget.org unless the `NUGET_SOURCE`
-variable says otherwise.
+and Gige.DeviceControl.Wpf. It publishes to nuget.org with Trusted Publishing:
+a nuget.org policy for this repository and the workflow file `nuget.yml`, and the `NUGET_USER` secret (the nuget.org
+profile name). No API key is stored.
 
 - Tag a release: `git tag v3.0.1 && git push origin v3.0.1` publishes every package as 3.0.1.
 - Or run the workflow by hand (Actions > NuGet > Run workflow) with a version, or with no version to use the
