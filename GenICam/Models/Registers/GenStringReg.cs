@@ -105,7 +105,8 @@ namespace GenICam
                 var reply = await register.SetAsync(pBuffer, length);
                 if (reply.IsSentAndReplyReceived)
                 {
-                    Value = value;
+                    // Keep what the camera got, which is cut to the register length
+                    Value = Decode(pBuffer);
                 }
 
                 return reply;
@@ -120,7 +121,8 @@ namespace GenICam
                 var reply = await SetAsync(pBuffer, length);
                 if (reply.IsSentAndReplyReceived)
                 {
-                    Value = value;
+                    // Keep what the camera got, which is cut to the register length
+                    Value = Decode(pBuffer);
                 }
 
                 return reply;
