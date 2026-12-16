@@ -1,4 +1,4 @@
-﻿using GenICam;
+using GenICam;
 using GigeVision.Core.Enums;
 using GigeVision.Core.Models;
 using System;
@@ -12,11 +12,6 @@ namespace GigeVision.Core.Interfaces
     /// </summary>
     public interface ICamera
     {
-        /// <summary>
-        /// If enabled library will use C++ native library for Stream Reception
-        /// </summary>
-        bool IsUsingCppForRx { get; set; }
-
         /// <summary>
         /// Motor Controller for camera, zoom/focus/iris control if any
         /// </summary>

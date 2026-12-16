@@ -8,18 +8,22 @@ GigE Vision implementation in C#: GVCP (control), GVSP (streaming) and GenICam (
   big socket buffer, frames delivered on their own thread so a slow consumer never makes the receiver lose packets
 - GenICam: float registers, vendor XML files that do not follow Basler naming (Cognex...), no Prism dependency
 - `PixelConverter`: any common pixel format (mono, Bayer, packed 10/12 bit, RGB, YUV) to BGRA for display
-- `GigeVision.OpenCV`: receiver that fills OpenCV (Emgu CV) Mats, with demosaic
 - `GigeVision.Avalonia`: image viewer control (wheel zoom, fit, 1:1, pan, pixel position and value) and a device control panel
   that lists every feature of the camera XML with an editor, plus raw register read and write
-- `GigeVision.Simulator`: a software GigE Vision camera (with packet loss, lost commands, stale acks and slow commands on demand),
-  `GigeVision.Simulator.Avalonia` is its window
-- `GigeVisionLibrary.Avalonia`: camera viewer app (discovery, stream, record, snapshot, features)
-- `GigeVision.Tests`: unit tests and end to end tests against the simulator (`dotnet test GigeVision.Tests`)
+- `DeviceControl.Wpf`: WPF device feature tree
 
-## Try it without a camera
+## Projects
 
-    dotnet run --project GigeVision.Simulator.Avalonia      # Start camera (port 3956 on 127.0.0.1)
-    dotnet run --project GigeVisionLibrary.Avalonia         # IP 127.0.0.1, port 3956, Connect, Start
+| Project | What it is |
+| --- | --- |
+| GigeVision.Core, GenICam | the library |
+| DeviceControl.Wpf, GigeVision.Avalonia | device feature tree (WPF) and viewer + device control (Avalonia) |
+| GigeVisionLibrary.Test.Wpf | WPF sample app |
+| GigeVisionLibrary.Avalonia | Avalonia sample app (discovery, stream, record, snapshot, features) |
+| GigeVisionLibrary.Test.Console | console sample: receives the stream and prints fps and losses |
+| GigeVision.Tests, GenICam.Tests | unit tests, and end to end tests against a software camera (GigeVision.Tests/Simulator) |
+
+Run the tests with `dotnet test GigeVision.Tests`. The console sample takes `[camera ip] [seconds] [gvcp port]`.
 
 ## Streaming in a few lines
 

@@ -1,4 +1,4 @@
-﻿using GigeVision.Core.Services;
+using GigeVision.Core.Services;
 using System;
 using System.Linq;
 using System.Windows;
@@ -68,7 +68,6 @@ namespace GigeVisionLibrary.Test.Wpf
         private async void Setup()
         {
             camera = new Camera();
-            //camera.StreamReceiver = new StreamReceiverParallel_Legacy();
             GigeVision.Core.NetworkService.AllowAppThroughFirewall();
             var listOfDevices = await camera.Gvcp.GetAllGigeDevicesInNetworkAsnyc().ConfigureAwait(true);
             cameraCount.Text = "Cam count: " + listOfDevices.Count.ToString();

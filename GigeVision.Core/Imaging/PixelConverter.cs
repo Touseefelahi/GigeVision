@@ -10,7 +10,7 @@ namespace GigeVision.Core.Imaging
     /// <summary>
     /// Pure C# pixel conversions for display and analysis: unpacking of 10/12 bit packed formats and conversion of
     /// any common GigE Vision pixel format to BGRA 32 bit (the layout of Avalonia/WPF/WinForms bitmaps).
-    /// Bayer images use a fast 2x2 demosaic that is fine for preview; use GigeVision.OpenCV for high quality demosaic.
+    /// Bayer images use a fast 2x2 demosaic that is fine for preview; use OpenCV or similar for high quality demosaic.
     /// </summary>
     public static class PixelConverter
     {

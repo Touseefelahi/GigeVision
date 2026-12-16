@@ -161,11 +161,6 @@ namespace GigeVision.Core.Services
         }
 
         /// <summary>
-        /// If enabled library will use C++ native code for stream reception
-        /// </summary>
-        public bool IsUsingCppForRx { get; set; }
-
-        /// <summary>
         /// If we set the external buffer using <see cref="SetBuffer(byte[])"/> this will be set
         /// true and software will copy stream on this buffer
         /// </summary>
