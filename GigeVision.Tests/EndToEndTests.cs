@@ -183,6 +183,27 @@ public class EndToEndTests
         await gvcp.LeaveControl();
     }
 
+    [Theory]
+    [InlineData(4, "Cam1")]
+    [InlineData(8, "Camera 2")]
+    [InlineData(16, "Line 3")]
+    public async Task WritesStringRegistersInOrder(ushort length, string text)
+    {
+        using var simulator = StartSimulator(o => o.ZipXml = false);
+        using var gvcp = Connect(simulator);
+        Assert.True(await gvcp.TakeControl(false));
+        var properties = new CategoryProperties(string.Empty, "DeviceUserID", string.Empty, string.Empty, GenVisibility.Beginner, false);
+        var userId = new GenStringReg(properties, (long)GvcpRegister.UserDefinedName, length, GenAccessMode.RW, new GigeVision.Core.GenPort(gvcp), null);
+
+        Assert.True((await userId.SetValueAsync(text)).IsSentAndReplyReceived);
+
+        var read = await gvcp.ReadMemoryAsync(Ip, (uint)GvcpRegister.UserDefinedName, 16);
+        Assert.Equal(text, System.Text.Encoding.ASCII.GetString(read.MemoryValue, 0, text.Length));
+        Assert.Equal(text, userId.Value);
+        Assert.Equal(text, await userId.GetValueAsync());
+        await gvcp.LeaveControl();
+    }
+
     [Fact]
     public async Task ReadsAndWritesMemory()
     {

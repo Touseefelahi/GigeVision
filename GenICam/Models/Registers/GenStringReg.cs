@@ -105,7 +105,8 @@ namespace GenICam
                 var reply = await register.SetAsync(pBuffer, length);
                 if (reply.IsSentAndReplyReceived)
                 {
-                    Value = value;
+                    // Keep what the camera got, which is cut to the register length
+                    Value = Decode(pBuffer);
                 }
 
                 return reply;
@@ -120,7 +121,8 @@ namespace GenICam
                 var reply = await SetAsync(pBuffer, length);
                 if (reply.IsSentAndReplyReceived)
                 {
-                    Value = value;
+                    // Keep what the camera got, which is cut to the register length
+                    Value = Decode(pBuffer);
                 }
 
                 return reply;
@@ -169,6 +171,12 @@ namespace GenICam
         /// <returns>A <see cref="Task{TResult}"/> representing the result of the asynchronous operation.</returns>
         public async Task<IReplyPacket> SetAsync(byte[] pBuffer, long length)
         {
+            // Text must go out in order; IPort.WriteAsync swaps 4 and 8 byte buffers as if they were integers
+            if (GenPort is IBytePort bytePort)
+            {
+                return await bytePort.WriteBytesAsync(pBuffer, Address);
+            }
+
             return await GenPort.WriteAsync(pBuffer, Address, length);
         }
 

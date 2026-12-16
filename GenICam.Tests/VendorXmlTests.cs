@@ -162,6 +162,18 @@ namespace GenICam.Tests
         }
 
         [Fact]
+        public async Task Hikrobot_TooLongStringIsCutToTheRegisterLength()
+        {
+            var (helper, _) = await Load("Hikrobot.xml");
+            var userId = Assert.IsType<GenStringReg>(await helper.GetRegisterByName("DeviceUserID"));
+            var tooLong = new string('A', (int)userId.GetMaxLength() + 10);
+
+            await userId.SetValueAsync(tooLong);
+
+            Assert.Equal(new string('A', (int)userId.GetMaxLength()), userId.Value);
+        }
+
+        [Fact]
         public async Task Hikrobot_PropertiesAreTrimmed()
         {
             var (helper, _) = await Load("Hikrobot.xml");
