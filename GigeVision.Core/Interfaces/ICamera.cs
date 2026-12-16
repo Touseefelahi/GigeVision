@@ -49,6 +49,12 @@ namespace GigeVision.Core.Interfaces
         EventHandler<byte[]> FrameReady { get; set; }
 
         /// <summary>
+        /// Raised for every frame with its metadata (block id, device timestamp, pixel format, size, missing
+        /// and resent packets, chunk data). The buffer is only valid during the event.
+        /// </summary>
+        EventHandler<GvspFrame>? FrameReceived { get; set; }
+
+        /// <summary>
         /// Event for general updates
         /// </summary>
         EventHandler<string> Updates { get; set; }
@@ -89,6 +95,16 @@ namespace GigeVision.Core.Interfaces
         PixelFormat PixelFormat { get; set; }
 
         /// <summary>
+        /// Readable pixel format name, vendor formats included (see <see cref="PixelFormatRegistry"/>)
+        /// </summary>
+        string PixelFormatName { get; }
+
+        /// <summary>
+        /// Inter packet delay (GevSCPD) written when the stream starts, in device timestamp ticks. Null keeps the camera value.
+        /// </summary>
+        uint? StreamPacketDelay { get; set; }
+
+        /// <summary>
         /// Device IP
         /// </summary>
         string IP { get; set; }
@@ -123,6 +139,61 @@ namespace GigeVision.Core.Interfaces
         /// </summary>
         /// <returns>Is streaming status</returns>
         Task<bool> StopStream();
+
+        /// <summary>
+        /// Reads an integer parameter
+        /// </summary>
+        Task<long?> GetParameterValue(string parameterName);
+
+        /// <summary>
+        /// Reads a parameter as bool, double, float, an integer type or an enum
+        /// </summary>
+        Task<T?> GetParameterValue<T>(string parameterName) where T : struct;
+
+        /// <summary>
+        /// Minimum of an integer parameter (0 when it has none)
+        /// </summary>
+        Task<long> GetParameterMinValue(string parameterName);
+
+        /// <summary>
+        /// Maximum of an integer parameter (0 when it has none)
+        /// </summary>
+        Task<long> GetParameterMaxValue(string parameterName);
+
+        /// <summary>
+        /// Minimum of a float parameter (0 when it has none)
+        /// </summary>
+        Task<double> GetFloatParameterMinValue(string parameterName);
+
+        /// <summary>
+        /// Maximum of a float parameter (0 when it has none)
+        /// </summary>
+        Task<double> GetFloatParameterMaxValue(string parameterName);
+
+        /// <summary>
+        /// Unit of a parameter from the camera XML, for example "us". Null when it has none.
+        /// </summary>
+        Task<string?> GetParameterUnit(string parameterName);
+
+        /// <summary>
+        /// Sets an integer parameter
+        /// </summary>
+        Task<bool> SetCameraParameter(string parameterName, long value);
+
+        /// <summary>
+        /// Sets a float parameter, keeping the fraction
+        /// </summary>
+        Task<bool> SetCameraParameter(string parameterName, double value);
+
+        /// <summary>
+        /// Sets a boolean parameter
+        /// </summary>
+        Task<bool> SetCameraParameter(string parameterName, bool value);
+
+        /// <summary>
+        /// Sets an enumeration parameter by entry name
+        /// </summary>
+        Task<bool> SetCameraParameter(string parameterName, string entryName);
 
         /// <summary>
         /// Sets the Resolution

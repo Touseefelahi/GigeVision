@@ -8,7 +8,7 @@ namespace GenICam
     /// <summary>
     /// GenICam float implementation.
     /// </summary>
-    public class GenFloat : GenCategory, IFloat
+    public class GenFloat : GenCategory, IFloat, IDoubleValue
     {
         /// <summary>
         /// Initializes a new instance of the <see cref="GenFloat"/> class.
@@ -279,34 +279,25 @@ namespace GenICam
         /// <returns>The reply of the device.</returns>
         public async Task<IReplyPacket> SetFloatValueAsync(double value)
         {
-            switch (PValue)
+            if (PValue is null)
             {
-                case GenFloatReg floatReg:
-                    return await floatReg.SetDoubleAsync(value).ConfigureAwait(false);
-                case GenFloat genFloat:
-                    return await genFloat.SetFloatValueAsync(value).ConfigureAwait(false);
-                case IPValue pValue:
-                    return await pValue.SetValueAsync((long)Math.Round(value)).ConfigureAwait(false);
-                default:
-                    throw new GenICamException(message: $"Unable to set the value, missing register reference", new MissingFieldException());
+                throw new GenICamException(message: $"Unable to set the value, missing register reference", new MissingFieldException());
             }
-        }
 
-        private static async Task<double?> ReadDoubleAsync(IPValue pValue)
-        {
-            switch (pValue)
-            {
-                case GenFloatReg floatReg:
-                    return await floatReg.GetDoubleAsync().ConfigureAwait(false);
-                case GenFloat genFloat:
-                    return await genFloat.GetFloatValueAsync().ConfigureAwait(false);
-                default:
-                    return await pValue.GetValueAsync().ConfigureAwait(false);
-            }
+            var reply = await DoubleValue.WriteAsync(PValue, value).ConfigureAwait(false);
+            Value = value;
+            return reply;
         }
 
         /// <inheritdoc/>
-        /// <exception cref="NotImplementedException">Not yet implemented.</exception>
+        Task<double?> IDoubleValue.GetDoubleValueAsync() => GetFloatValueAsync();
+
+        /// <inheritdoc/>
+        Task<IReplyPacket> IDoubleValue.SetDoubleValueAsync(double value) => SetFloatValueAsync(value);
+
+        private static Task<double?> ReadDoubleAsync(IPValue pValue) => DoubleValue.ReadAsync(pValue);
+
+        /// <inheritdoc/>
         public Task SetValueAsync(double value)
         {
             return SetFloatValueAsync(value);

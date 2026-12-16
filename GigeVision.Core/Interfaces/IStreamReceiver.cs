@@ -12,6 +12,12 @@ namespace GigeVision.Core.Interfaces
         /// Event for frame ready
         /// </summary>
         EventHandler<byte[]> FrameReady { get; set; }
+
+        /// <summary>
+        /// Raised for every frame with its metadata (block id, timestamp, pixel format, size, chunk data).
+        /// The buffer is only valid during the event.
+        /// </summary>
+        EventHandler<GvspFrame>? FrameReceived { get => null; set { } }
         
         /// <summary>
         /// The camera source traffic port. Required for firewall traversal traffic

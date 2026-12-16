@@ -13,6 +13,8 @@ reads and writes their registers and GenICam features, and receives the image st
 - **GVSP** (streaming): standard and extended ids (64 bit block ids), packets out of order, packet resend,
   a large socket buffer, and frames delivered on their own thread so a slow handler does not make the receiver lose packets.
 - **GenICam**: reads the camera XML and gives you every feature (integer, float, enumeration, command, string, boolean).
+  Float features keep their fraction and unit, also through Converter and SwissKnife nodes.
+- **Extras**: chunk data, vendor and compressed pixel formats with readable names, inter packet delay.
 - **PixelConverter**: mono, Bayer, packed 10/12 bit, RGB and YUV to BGRA for display.
 - Optional packages for OpenCV (Emgu CV), Avalonia and WPF.
 
@@ -195,6 +197,31 @@ long? height = await pValue.GetValueAsync();
 Commands such as `AcquisitionStart` are `ICommand` and have `Execute()`. To see every feature, look at
 `gvcp.CategoryDictionary` after `ReadXmlFileAsync`, or use the Avalonia or WPF device control.
 
+### Features by type through the camera
+
+`Camera` can read a feature as the type you want and write it with the matching overload.
+
+```csharp
+using var gvcp = new Gvcp { CameraIp = "192.168.10.99" };
+var camera = new Camera(gvcp);
+if (!await camera.SyncParameters() || !await gvcp.TakeControl())
+{
+    return;
+}
+
+double? exposure = await camera.GetParameterValue<double>("ExposureTime");
+string? unit = await camera.GetParameterUnit("ExposureTime");
+await camera.SetCameraParameter("ExposureTime", 5000.0);       // double
+await camera.SetCameraParameter("ReverseX", true);              // bool
+await camera.SetCameraParameter("PixelFormat", "Mono8");       // enumeration entry by name
+int? width = await camera.GetParameterValue<int>("Width");
+
+await gvcp.LeaveControl();
+```
+
+More examples (chunk data, vendor pixel formats, packet delay, frame timestamps) are in
+[docs/examples.md](https://github.com/Touseefelahi/GigeVision/blob/master/docs/examples.md).
+
 ### Streaming with frame details
 
 `Camera.FrameReady` gives you only the bytes. For the block id, size, pixel format and lost packets,
@@ -226,6 +253,7 @@ await camera.StopStream();
 
 Keep the handler short. If it is slower than the camera, frames are dropped (see `receiver.FramesDroppedByConsumer`),
 but the receiver does not lose packets because of it.
+`Camera.FrameReceived` gives the same frames without creating the receiver yourself.
 
 ### Streaming to OpenCV
 

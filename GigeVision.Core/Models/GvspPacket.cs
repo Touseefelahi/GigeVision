@@ -186,6 +186,12 @@ namespace GigeVision.Core.Models
         public ushort PaddingY;
 
         /// <summary>
+        /// Chunk data follows the image: payload type 0x4001 (image with the extended chunk flag, GVSP 2.0)
+        /// or 0x0005 (extended chunk data, GVSP 1.x).
+        /// </summary>
+        public bool HasChunkData => (PayloadType & 0x4000) != 0 || (PayloadType & 0x3FFF) == (ushort)GvspPayloadType.ExtendedChunkData;
+
+        /// <summary>
         /// Bytes of image data (padding included)
         /// </summary>
         public long ImageSize => PixelFormatInfo.FrameSize(PixelFormat, Width, Height) + ((long)PaddingX * Height) + PaddingY;

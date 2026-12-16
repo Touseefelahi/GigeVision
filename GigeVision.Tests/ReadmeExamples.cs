@@ -133,6 +133,25 @@ internal static class ReadmeExamples
         long? height = await pValue.GetValueAsync();
     }
 
+    public static async Task FeaturesByType()
+    {
+        using var gvcp = new Gvcp { CameraIp = "192.168.10.99" };
+        var camera = new Camera(gvcp);
+        if (!await camera.SyncParameters() || !await gvcp.TakeControl())
+        {
+            return;
+        }
+
+        double? exposure = await camera.GetParameterValue<double>("ExposureTime");
+        string? unit = await camera.GetParameterUnit("ExposureTime");
+        await camera.SetCameraParameter("ExposureTime", 5000.0);       // double
+        await camera.SetCameraParameter("ReverseX", true);              // bool
+        await camera.SetCameraParameter("PixelFormat", "Mono8");       // enumeration entry by name
+        int? width = await camera.GetParameterValue<int>("Width");
+
+        await gvcp.LeaveControl();
+    }
+
     public static async Task StreamWithFrameDetails()
     {
         using var gvcp = new Gvcp { CameraIp = "192.168.10.99" };
