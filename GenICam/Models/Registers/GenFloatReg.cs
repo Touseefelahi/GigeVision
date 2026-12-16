@@ -7,7 +7,7 @@ namespace GenICam
     /// <summary>
     /// IEEE 754 float (4 bytes) or double (8 bytes) register. GigE Vision registers are big endian.
     /// </summary>
-    public class GenFloatReg : Models.RegisterBase
+    public class GenFloatReg : Models.RegisterBase, IDoubleValue
     {
         /// <summary>
         /// Initializes a new instance of the <see cref="GenFloatReg"/> class.
@@ -57,5 +57,11 @@ namespace GenICam
 
         /// <inheritdoc/>
         public override Task<IReplyPacket> SetValueAsync(long value) => SetDoubleAsync(value);
+
+        /// <inheritdoc/>
+        Task<double?> IDoubleValue.GetDoubleValueAsync() => GetDoubleAsync();
+
+        /// <inheritdoc/>
+        Task<IReplyPacket> IDoubleValue.SetDoubleValueAsync(double value) => SetDoubleAsync(value);
     }
 }

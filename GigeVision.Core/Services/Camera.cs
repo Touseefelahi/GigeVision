@@ -72,6 +72,13 @@ namespace GigeVision.Core.Services
         public EventHandler<byte[]> FrameReady { get; set; }
 
         /// <summary>
+        /// Raised for every frame with its metadata: block id, device timestamp, pixel format, size, missing and
+        /// resent packets, and chunk data. The buffer is only valid during the event, call
+        /// <see cref="GvspFrame.ToArray"/> to keep it.
+        /// </summary>
+        public EventHandler<GvspFrame>? FrameReceived { get; set; }
+
+        /// <summary>
         /// GVCP controller
         /// </summary>
         public IGvcp Gvcp { get; private set; }
@@ -244,6 +251,18 @@ namespace GigeVision.Core.Services
         /// Camera Pixel Format
         /// </summary>
         public PixelFormat PixelFormat { get; set; }
+
+        /// <summary>
+        /// Readable pixel format name: the registered name for a vendor format (see <see cref="PixelFormatRegistry"/>),
+        /// the enum name for a standard one, otherwise the hex code.
+        /// </summary>
+        public string PixelFormatName => PixelFormatInfo.GetName(PixelFormat);
+
+        /// <summary>
+        /// Inter packet delay (GevSCPD) written when the stream starts, in device timestamp ticks.
+        /// A small delay spreads a frame over time and helps a busy or slow network card. Null keeps the camera value.
+        /// </summary>
+        public uint? StreamPacketDelay { get; set; }
 
         /// <summary>
         /// Rx port
@@ -561,6 +580,11 @@ namespace GigeVision.Core.Services
 
                 await ConfigurePacketSizeAsync().ConfigureAwait(false);
 
+                if (StreamPacketDelay is uint delay && !(await Gvcp.WriteRegisterAsync(GvcpRegister.GevSCPD, delay).ConfigureAwait(false)).IsSuccess)
+                {
+                    Updates?.Invoke(UpdateType.ConnectionIssue, $"Could not set the packet delay (GevSCPD) to {delay}");
+                }
+
                 var sourcePort = await Gvcp.ReadRegisterAsync(GvcpRegister.GevSCSP).ConfigureAwait(false);
                 SCSPPort = sourcePort.IsSuccess ? (int)(sourcePort.RegisterValue & 0xFFFF) : 0;
 
@@ -786,6 +810,202 @@ namespace GigeVision.Core.Services
         }
 
         /// <summary>
+        /// Sets a float parameter (or an integer one, rounded). Keeps the fraction for Float, FloatReg and Converter nodes.
+        /// </summary>
+        /// <param name="parameterName">The parameter name, for example ExposureTime.</param>
+        /// <param name="value">The value in the unit of the parameter (see <see cref="GetParameterUnit"/>).</param>
+        /// <returns>True when the camera accepted it.</returns>
+        public async Task<bool> SetCameraParameter(string parameterName, double value)
+        {
+            var parameter = await GetParameter(parameterName).ConfigureAwait(false);
+            if (parameter == null)
+            {
+                return false;
+            }
+
+            IReplyPacket reply;
+            if (parameter is IDoubleValue doubleValue)
+            {
+                reply = await doubleValue.SetDoubleValueAsync(value).ConfigureAwait(false);
+            }
+            else if (parameter.PValue != null)
+            {
+                reply = await DoubleValue.WriteAsync(parameter.PValue, value).ConfigureAwait(false);
+            }
+            else
+            {
+                return false;
+            }
+            return (reply as GvcpReply)?.IsSuccess == true;
+        }
+
+        /// <summary>
+        /// Sets a boolean parameter.
+        /// </summary>
+        /// <param name="parameterName">The parameter name, for example ChunkModeActive.</param>
+        /// <param name="value">The value.</param>
+        /// <returns>True when the camera accepted it.</returns>
+        public async Task<bool> SetCameraParameter(string parameterName, bool value)
+        {
+            var parameter = await GetParameter(parameterName).ConfigureAwait(false);
+            if (parameter == null)
+            {
+                return false;
+            }
+
+            IReplyPacket reply;
+            if (parameter is IBoolean boolean)
+            {
+                reply = await boolean.SetValueAsync(value).ConfigureAwait(false);
+            }
+            else if (parameter.PValue != null)
+            {
+                reply = await parameter.PValue.SetValueAsync(value ? 1 : 0).ConfigureAwait(false);
+            }
+            else
+            {
+                return false;
+            }
+            return (reply as GvcpReply)?.IsSuccess == true;
+        }
+
+        /// <summary>
+        /// Sets an enumeration parameter by entry name.
+        /// </summary>
+        /// <param name="parameterName">The parameter name, for example ChunkSelector.</param>
+        /// <param name="entryName">The entry name, for example Timestamp.</param>
+        /// <returns>True when the entry exists and the camera accepted it.</returns>
+        public async Task<bool> SetCameraParameter(string parameterName, string entryName)
+        {
+            if (await GetParameter(parameterName).ConfigureAwait(false) is not IEnumeration enumeration)
+            {
+                return false;
+            }
+
+            var entries = enumeration.GetEntries();
+            if (entries == null || !entries.TryGetValue(entryName, out var entry))
+            {
+                return false;
+            }
+            var reply = await enumeration.SetValueAsync(entry.Value).ConfigureAwait(false);
+            return (reply as GvcpReply)?.IsSuccess == true;
+        }
+
+        /// <summary>
+        /// Reads a parameter as the given type: bool, double, float, an integer type or an enum.
+        /// Float parameters keep their fraction when read as double or float.
+        /// </summary>
+        /// <typeparam name="T">The type to read.</typeparam>
+        /// <param name="parameterName">The parameter name.</param>
+        /// <returns>The value, or null when the parameter is missing or the camera did not answer.</returns>
+        /// <exception cref="NotSupportedException">For other types.</exception>
+        /// <exception cref="OverflowException">When the value does not fit the integer type.</exception>
+        public async Task<T?> GetParameterValue<T>(string parameterName) where T : struct
+        {
+            var type = typeof(T);
+            if (type == typeof(bool))
+            {
+                var flag = await GetBooleanAsync(parameterName).ConfigureAwait(false);
+                return flag is bool b ? (T)(object)b : null;
+            }
+            if (type == typeof(double) || type == typeof(float))
+            {
+                var number = await GetDoubleAsync(parameterName).ConfigureAwait(false);
+                if (number is not double d) return null;
+                return type == typeof(double) ? (T)(object)d : (T)(object)(float)d;
+            }
+
+            var integer = await GetParameterValue(parameterName).ConfigureAwait(false);
+            if (integer is not long value)
+            {
+                return null;
+            }
+            if (type.IsEnum)
+            {
+                return (T)Enum.ToObject(type, value);
+            }
+            object converted = Type.GetTypeCode(type) switch
+            {
+                TypeCode.Int64 => value,
+                TypeCode.Int32 => checked((int)value),
+                TypeCode.UInt32 => checked((uint)value),
+                TypeCode.UInt64 => checked((ulong)value),
+                TypeCode.Int16 => checked((short)value),
+                TypeCode.UInt16 => checked((ushort)value),
+                TypeCode.Byte => checked((byte)value),
+                TypeCode.SByte => checked((sbyte)value),
+                _ => throw new NotSupportedException($"GetParameterValue<{type.Name}> is not supported"),
+            };
+            return (T)converted;
+        }
+
+        /// <summary>
+        /// Minimum of a float parameter (0 when it has none).
+        /// </summary>
+        public async Task<double> GetFloatParameterMinValue(string parameterName)
+        {
+            var parameter = await GetParameter(parameterName).ConfigureAwait(false);
+            if (parameter is IFloat floatParameter)
+            {
+                return await floatParameter.GetMinAsync().ConfigureAwait(false);
+            }
+            return await DoubleValue.ReadAsync(parameter?.PMin!).ConfigureAwait(false) ?? 0;
+        }
+
+        /// <summary>
+        /// Maximum of a float parameter (0 when it has none).
+        /// </summary>
+        public async Task<double> GetFloatParameterMaxValue(string parameterName)
+        {
+            var parameter = await GetParameter(parameterName).ConfigureAwait(false);
+            if (parameter is IFloat floatParameter)
+            {
+                return await floatParameter.GetMaxAsync().ConfigureAwait(false);
+            }
+            return await DoubleValue.ReadAsync(parameter?.PMax!).ConfigureAwait(false) ?? 0;
+        }
+
+        /// <summary>
+        /// Unit of a float or integer parameter from the camera XML, for example "us" or "dB". Null when it has none.
+        /// </summary>
+        public async Task<string?> GetParameterUnit(string parameterName)
+        {
+            var parameter = await GetParameter(parameterName).ConfigureAwait(false);
+            var unit = parameter switch
+            {
+                IFloat floatParameter => floatParameter.GetUnit(),
+                IInteger integerParameter => integerParameter.GetUnit(),
+                _ => null,
+            };
+            return string.IsNullOrEmpty(unit) ? null : unit;
+        }
+
+        private async Task<double?> GetDoubleAsync(string parameterName)
+        {
+            var parameter = await GetParameter(parameterName).ConfigureAwait(false);
+            if (parameter is IDoubleValue doubleValue)
+            {
+                return await doubleValue.GetDoubleValueAsync().ConfigureAwait(false);
+            }
+            return await DoubleValue.ReadAsync(parameter?.PValue!).ConfigureAwait(false);
+        }
+
+        private async Task<bool?> GetBooleanAsync(string parameterName)
+        {
+            var parameter = await GetParameter(parameterName).ConfigureAwait(false);
+            if (parameter is IBoolean boolean)
+            {
+                return await boolean.GetValueAsync().ConfigureAwait(false);
+            }
+            if (parameter?.PValue == null)
+            {
+                return null;
+            }
+            var value = await parameter.PValue.GetValueAsync().ConfigureAwait(false);
+            return value is long v ? v != 0 : null;
+        }
+
+        /// <summary>
         /// It reads all the parameters from the camera
         /// </summary>
         /// <returns></returns>
@@ -842,7 +1062,7 @@ namespace GigeVision.Core.Services
                 Array.Clear(rawBytes, 0, rawBytes.Length);
             }
 
-            if (!IsRawFrame && PixelFormat.ToString().Contains("Bayer"))
+            if (!IsRawFrame && PixelFormatInfo.IsBayer(PixelFormat))
             {
                 rawBytes = new byte[Width * Height * 3];
             }
@@ -887,6 +1107,7 @@ namespace GigeVision.Core.Services
             StreamReceiver.MissingPacketTolerance = MissingPacketTolerance;
             StreamReceiver.Updates = Updates;
             StreamReceiver.FrameReady = FrameReady;
+            StreamReceiver.FrameReceived = FrameReceived;
         }
 
         private void SetupRxThread()

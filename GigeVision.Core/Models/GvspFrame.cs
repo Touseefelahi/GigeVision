@@ -1,6 +1,7 @@
 using GigeVision.Core.Enums;
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 
 namespace GigeVision.Core.Models
 {
@@ -57,6 +58,25 @@ namespace GigeVision.Core.Models
 
         /// <summary>True when the leader was received (otherwise the image fields come from the previous frame)</summary>
         public bool HasLeader { get; internal set; }
+
+        /// <summary>
+        /// Chunk data follows the image (camera in chunk mode). Use <see cref="TryGetChunks"/> to read it.
+        /// </summary>
+        public bool HasChunkData => (PayloadType & 0x4000) != 0 || (PayloadType & 0x3FFF) == (ushort)GvspPayloadType.ExtendedChunkData;
+
+        /// <summary>
+        /// Lists the chunks of the block (the image is the first one). Offsets are into <see cref="Data"/>.
+        /// </summary>
+        /// <returns>False when the frame has no chunk data or the layout is broken.</returns>
+        public bool TryGetChunks(out List<ChunkData> chunks)
+        {
+            if (!HasChunkData)
+            {
+                chunks = new List<ChunkData>();
+                return false;
+            }
+            return ChunkParser.TryParse(Data, out chunks);
+        }
 
         /// <summary>All packets received</summary>
         public bool IsComplete => MissingPackets == 0;

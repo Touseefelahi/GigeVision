@@ -6,7 +6,11 @@ GigE Vision implementation in C#: GVCP (control), GVSP (streaming) and GenICam (
 - GVCP: acknowledge ids are matched, lost commands are retried, PENDING_ACK is honoured, one locked control channel (no heartbeat races)
 - GVSP: standard and extended ids (GVSP 2.0, 64 bit block ids), out of order packets, **packet resend**, several receive threads,
   big socket buffer, frames delivered on their own thread so a slow consumer never makes the receiver lose packets
-- GenICam: float registers, vendor XML files that do not follow Basler naming (Cognex...), no Prism dependency
+- GenICam: float features with units (Float, FloatReg, Converter and SwissKnife keep the fraction), typed feature access
+  (`GetParameterValue<double>`, `SetCameraParameter` for long, double, bool and enum entries), safe writes of 8 and 16 bit
+  or unaligned registers, vendor XML files that do not follow Basler naming (Cognex...), no Prism dependency
+- GVSP extras: chunk data (`GvspFrame.TryGetChunks`), vendor and compressed pixel formats with readable names
+  (`PixelFormatRegistry`), inter packet delay (`StreamPacketDelay`)
 - `PixelConverter`: any common pixel format (mono, Bayer, packed 10/12 bit, RGB, YUV) to BGRA for display
 - `GigeVision.Avalonia`: image viewer control (wheel zoom, fit, 1:1, pan, pixel position and value) and a device control panel
   that lists every feature of the camera XML with an editor, plus raw register read and write
@@ -32,13 +36,14 @@ Run the tests with `dotnet test GigeVision.Tests` (add `-p:TestAllFrameworks=tru
     var gvcp = new Gvcp { CameraIp = "192.168.10.224" };
     var camera = new Camera(gvcp);
     camera.FrameReady += (sender, raw) => { /* raw bytes of one frame, copy them if you keep them */ };
-    // or, with all the frame details (block id, pixel format, missing packets...):
-    // var receiver = new StreamReceiverBufferswap(); receiver.FrameReceived += (s, frame) => { ... };
-    // camera.StreamReceiver = receiver;
+    // or, with all the frame details (block id, timestamp, pixel format, missing packets, chunk data):
+    // camera.FrameReceived += (sender, frame) => { ... };
     bool started = await camera.StartStreamAsync();   // packet size from the network MTU, resend on when the camera supports it
     ...
     await camera.StopStream();                         // AcquisitionStop, releases the camera
 
+More examples (typed feature access with units, frame details, chunk data, vendor pixel formats, packet delay)
+are in [docs/examples.md](docs/examples.md).
 
 ## How to use:
 
@@ -83,7 +88,7 @@ Above mentioned samples are very basic, and in the Gvcp class there are too many
 
 ## Direct Use for Streaming, For a camera of ip  192.168.10.224 we need to initialize the camera objects as below:
 
-    var camera = new Camera("192.168.10.224");
+    var camera = new Camera { IP = "192.168.10.224" };
     
 To Receive the stream raw bytes we need to subscribe to the frame ready event, Make sure to have the same interface as the camera, if you have multiple interfaces you need to define it explicitly when starting the stream 
 

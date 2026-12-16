@@ -8,7 +8,7 @@ namespace GenICam
     /// <summary>
     /// Converter class.
     /// </summary>
-    public class Converter : IMathematical
+    public class Converter : IMathematical, IDoubleValue
     {
         private double value;
 
@@ -67,98 +67,95 @@ namespace GenICam
         private Slope Slope { get; set; }
 
         /// <summary>
-        /// Gets the value async.
+        /// Reads the register and runs FormulaFrom. The fraction is dropped (same as before),
+        /// use <see cref="GetDoubleValueAsync"/> to keep it.
         /// </summary>
         /// <returns>The value as a long.</returns>
         public async Task<long?> GetValueAsync()
         {
-            return (long)(await ExecuteFormulaFrom());
+            var result = await GetDoubleValueAsync().ConfigureAwait(false);
+            return result is double d ? (long)d : null;
         }
 
         /// <summary>
-        /// Sets the value async.
+        /// Runs FormulaTo on the value and writes the result to the register.
         /// </summary>
-        /// <param name="value">The value as a long.</param>
-        /// <returns>A <see cref="Task{TResult}"/> representing the result of the asynchronous operation..</returns>
-        public async Task<IReplyPacket> SetValueAsync(long value)
+        /// <param name="value">The value to set.</param>
+        /// <returns>The reply of the write.</returns>
+        public Task<IReplyPacket> SetValueAsync(long value)
         {
-            var toValue = await ExecuteFormulaTo(value);
-            return await PValue.SetValueAsync(toValue);
+            return SetDoubleValueAsync(value);
         }
 
-        private async Task<double> ExecuteFormulaFrom()
+        /// <inheritdoc/>
+        public async Task<double?> GetDoubleValueAsync()
+        {
+            if (PValue is null)
+            {
+                throw new GenICamException("Converter has no pValue", new NullReferenceException());
+            }
+
+            var registerValue = await DoubleValue.ReadAsync(PValue).ConfigureAwait(false);
+            if (registerValue is null)
+            {
+                return null;
+            }
+
+            var variables = await ReadVariablesAsync().ConfigureAwait(false);
+            variables["TO"] = registerValue.Value;
+            var result = Evaluate(FormulaFrom, variables);
+            Value = result;
+            return result;
+        }
+
+        /// <inheritdoc/>
+        public async Task<IReplyPacket> SetDoubleValueAsync(double value)
+        {
+            if (PValue is null)
+            {
+                throw new GenICamException("Converter has no pValue", new NullReferenceException());
+            }
+
+            var variables = await ReadVariablesAsync().ConfigureAwait(false);
+            variables["FROM"] = value;
+            var registerValue = Evaluate(FormulaTo, variables);
+            var reply = await DoubleValue.WriteAsync(PValue, registerValue).ConfigureAwait(false);
+            Value = value;
+            return reply;
+        }
+
+        private async Task<Dictionary<string, double>> ReadVariablesAsync()
+        {
+            var variables = new Dictionary<string, double>();
+            if (PVariables is null)
+            {
+                return variables;
+            }
+
+            foreach (var pVariable in PVariables)
+            {
+                var variableValue = await DoubleValue.ReadAsync(pVariable.Value).ConfigureAwait(false);
+                if (variableValue is null)
+                {
+                    throw new GenICamException($"Failed to read formula variable {pVariable.Key}", new NullReferenceException());
+                }
+
+                variables[pVariable.Key] = variableValue.Value;
+            }
+
+            return variables;
+        }
+
+        // The formula text is never changed, so every read uses fresh register values
+        private static double Evaluate(string formula, Dictionary<string, double> variables)
         {
             try
             {
-                foreach (var word in FormulaFrom.Split())
-                {
-                    if (word.Equals("TO"))
-                    {
-                        long? value = await PValue.GetValueAsync();
-
-                        if (value is null)
-                        {
-                            throw new GenICamException("Failed to read formula register value", new NullReferenceException());
-                        }
-
-                        FormulaFrom = FormulaFrom.Replace(word, string.Format("0x{0:X8}", value));
-                    }
-
-                    if (PVariables.ContainsKey(word))
-                    {
-                        long? value = null;
-
-                        value = await PVariables[word].GetValueAsync();
-
-                        if (value is null)
-                        {
-                            throw new GenICamException("Failed to read formula register value", new NullReferenceException());
-                        }
-
-                        FormulaFrom = FormulaFrom.Replace(word, string.Format("0x{0:X8}", value));
-                    }
-                }
-
-                FormulaFrom = MathParserHelper.FormatExpression(FormulaFrom);
-                return MathParserHelper.CalculateExpression(FormulaFrom);
+                return FormulaEvaluator.Evaluate(formula, variables);
             }
             catch (Exception ex)
             {
-                throw new GenICamException(message: $"Failed to calculate the given formula {FormulaFrom}", ex);
-            }
-        }
-
-        private async Task<long> ExecuteFormulaTo(long value)
-        {
-            try
-            {
-                foreach (var word in FormulaTo.Split())
-                {
-                    if (word.Equals("FROM"))
-                    {
-                        FormulaTo = FormulaTo.Replace(word, string.Format("0x{0:X8}", value));
-                    }
-
-                    if (PVariables.ContainsKey(word))
-                    {
-                        long? variableValue = null;
-                        variableValue = await PVariables[word].GetValueAsync();
-
-                        if (variableValue is null)
-                        {
-                            throw new GenICamException("Failed to read formula register value", new NullReferenceException());
-                        }
-
-                        FormulaTo = FormulaTo.Replace(word, string.Format("0x{0:X8}", variableValue));
-                    }
-                }
-
-                FormulaTo = MathParserHelper.FormatExpression(FormulaTo);
-                return (long)MathParserHelper.CalculateExpression(FormulaTo);
-            }
-            catch (Exception ex)
-            {
-                throw new GenICamException(message: $"Failed to calculate the given formula {FormulaTo}", ex);
+                throw new GenICamException(message: $"Failed to calculate the given formula {formula}", ex);
             }
         }
     }

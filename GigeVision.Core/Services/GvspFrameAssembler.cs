@@ -333,8 +333,18 @@ namespace GigeVision.Core.Services
             if (packet.TryReadImageLeader(out var info))
             {
                 slot.Info = info;
-                slot.DataLength = info.ImageSize;
                 lastImageInfo = info;
+                if (info.HasChunkData || PixelFormatInfo.IsCompressed(info.PixelFormat))
+                {
+                    // Chunk data after the image, or a compressed image: the block is longer or shorter than
+                    // width x height, so the trailer tells where it ends. The image size is only a buffer hint.
+                    slot.DataLength = 0;
+                    EnsureCapacity(slot, info.ImageSize);
+                }
+                else
+                {
+                    slot.DataLength = info.ImageSize;
+                }
             }
             else if (packet.TryReadRawDataLeader(out var timestamp, out var payloadSize))
             {

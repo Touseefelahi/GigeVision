@@ -10,7 +10,7 @@ namespace GenICam
     /// <summary>
     /// this is a mathematical class for register parameter computations.
     /// </summary>
-    public class IntSwissKnife : IMathematical
+    public class IntSwissKnife : IMathematical, IDoubleValue
     {
         /// <summary>
         /// Initializes a new instance of the <see cref="IntSwissKnife"/> class.
@@ -26,11 +26,8 @@ namespace GenICam
             Constants = constants;
             Expressions = expressions;
 
-            // Prepare Expression
+            // Whitespace has no meaning in GenICam formulas
             Formula = Formula.Replace(" ", string.Empty);
-
-            // Value = ExecuteFormula();
-            Formula = MathParserHelper.PrepareFromula(Formula, Expressions);
         }
 
         /// <summary>
@@ -59,94 +56,89 @@ namespace GenICam
         private string Formula { get; set; }
 
         /// <summary>
-        /// Get SwissKinfe value async.
+        /// Runs the formula with fresh variable values. The fraction is dropped, use
+        /// <see cref="GetDoubleValueAsync"/> for a SwissKnife that gives a float.
         /// </summary>
         /// <returns>The result as a long.</returns>
         public async Task<long?> GetValueAsync()
         {
-            return (long)await ExecuteFormula();
+            var result = await GetDoubleValueAsync().ConfigureAwait(false);
+            return result is double d ? (long)d : null;
         }
 
         /// <summary>
-        /// Set SwissKnife value async.
+        /// A SwissKnife is read only.
         /// </summary>
         /// <param name="value">The value to set.</param>
-        /// <returns>A <see cref="Task{TResult}"/> representing the result of the asynchronous operation.</returns>
+        /// <returns>Never returns.</returns>
+        /// <exception cref="NotSupportedException">Always.</exception>
         public Task<IReplyPacket> SetValueAsync(long value)
         {
-            throw new NotImplementedException();
+            throw new NotSupportedException("A SwissKnife is read only");
+        }
+
+        /// <inheritdoc/>
+        public async Task<double?> GetDoubleValueAsync()
+        {
+            var result = await ExecuteFormula().ConfigureAwait(false);
+            Value = result;
+            return result;
+        }
+
+        /// <inheritdoc/>
+        /// <exception cref="NotSupportedException">Always, a SwissKnife is read only.</exception>
+        public Task<IReplyPacket> SetDoubleValueAsync(double value)
+        {
+            throw new NotSupportedException("A SwissKnife is read only");
         }
 
         /// <summary>
-        /// Calculates the formula and returns the result.
+        /// Calculates the formula. Variables, constants and expressions are passed to the evaluator
+        /// by name, the formula text itself is never changed.
         /// </summary>
-        /// <returns>The result as a double.</returns>
+        /// <returns>The result.</returns>
         private async Task<double> ExecuteFormula()
         {
             try
             {
-                foreach (var pVariable in PVariables)
+                var variables = new Dictionary<string, double>();
+                if (PVariables != null)
                 {
-                    var value = await pVariable.Value.GetValueAsync();
-                    if (Expressions?.Count > 0)
+                    foreach (var pVariable in PVariables)
                     {
-                        foreach (var expression in Expressions)
+                        var value = await DoubleValue.ReadAsync(pVariable.Value).ConfigureAwait(false);
+                        if (value is null)
                         {
-                            expression.Value.Replace(pVariable.Key, value.ToString());
+                            throw new GenICamException($"Failed to read formula variable {pVariable.Key}", new NullReferenceException());
                         }
-                    }
 
-                    Formula = Formula.Replace(pVariable.Key, value.ToString());
+                        variables[pVariable.Key] = value.Value;
+                    }
                 }
 
-                if (Constants?.Count > 0)
+                if (Constants != null)
                 {
                     foreach (var constant in Constants)
                     {
-                        if (Expressions?.Count > 0)
-                        {
-                            foreach (var expression in Expressions)
-                            {
-                                expression.Value.Replace(constant.Key, constant.Value.ToString());
-                            }
-                        }
-
-                        Formula = Formula.Replace(constant.Key, constant.Value.ToString());
+                        variables[constant.Key] = constant.Value;
                     }
                 }
 
-                if (Expressions?.Count > 0)
+                // Expressions can use variables, constants and earlier expressions
+                if (Expressions != null)
                 {
                     foreach (var expression in Expressions)
                     {
-                        Formula = Formula.Replace(expression.Key, $"({MathParserHelper.CalculateExpression(expression.Value)})");
+                        variables[expression.Key] = FormulaEvaluator.Evaluate(expression.Value, variables);
                     }
                 }
 
-                Formula = MathParserHelper.FormatExpression(Formula);
-                return (double)MathParserHelper.CalculateExpression(Formula);
+                return FormulaEvaluator.Evaluate(Formula, variables);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not GenICamException)
             {
                 throw new GenICamException(message: $"Failed to calculate the given formula {Formula}", ex);
             }
-        }
-
-        /// <summary>
-        /// Helper To Read SwissKinfe Expression Parameters.
-        /// </summary>
-        /// <param name="key">The key to read.</param>
-        /// <returns>A task.</returns>
-        private async Task ReadExpressionPValues(string key)
-        {
-            long? value = await PVariables[key].GetValueAsync();
-
-            if (value is null)
-            {
-                throw new GenICamException("Failed to read expression register", new NullReferenceException());
-            }
-
-            Formula = Formula.Replace(key, value.ToString());
         }
     }
 }
