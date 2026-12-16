@@ -8,5 +8,30 @@
     <EmguVersion>4.13.0.5924</EmguVersion>
     <!-- Lets the Windows-only (WPF) projects restore and build on macOS/Linux too -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- .NET 6 is out of support but the packages still target it on purpose -->
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
   </PropertyGroup>
+
+  <!-- NuGet package metadata shared by every package (each project adds its own id, description and version) -->
+  <PropertyGroup>
+    <Authors>Touseef Elahi</Authors>
+    <Company>Stira.sa</Company>
+    <Copyright>Copyright (c) Touseef Elahi and contributors</Copyright>
+    <PackageProjectUrl>https://github.com/Touseefelahi/GigeVision</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/Touseefelahi/GigeVision</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>gige.png</PackageIcon>
+    <!-- Symbols (.snupkg) and source link, so users can step into the library code -->
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(IsPackable)' != 'false'">
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)GigeVision.Core\gige.png" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
 </Project>

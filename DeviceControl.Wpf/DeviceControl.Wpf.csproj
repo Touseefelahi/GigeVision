@@ -3,14 +3,17 @@
   <PropertyGroup>
     <OutputType>library</OutputType>
     <AssemblyName>DeviceControl.Wpf</AssemblyName>
-    <TargetFrameworks>net10.0-windows</TargetFrameworks>
+    <TargetFrameworks>net6.0-windows;net8.0-windows;net10.0-windows</TargetFrameworks>
     <UseWPF>true</UseWPF>
     <PackageRequireLicenseAcceptance>true</PackageRequireLicenseAcceptance>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageId>Gige.DeviceControl.Wpf</PackageId>
     <Authors>Faisal Fagihi</Authors>
-    <Company>Stira.sa</Company>
     <Product>Gige.DeviceControl.Wpf</Product>
+    <Description>WPF device feature tree for GigE Vision cameras: browse and edit every GenICam feature</Description>
+    <PackageTags>GigeVision, GenICam, WPF, device control</PackageTags>
+    <Version>1.1.0</Version>
+    <PackageReleaseNotes>1.1.0: Targets .NET 6, 8 and 10 (Windows), built on GigeVision.Core 3</PackageReleaseNotes>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <Platforms>AnyCPU;x64</Platforms>
   </PropertyGroup>

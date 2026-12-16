@@ -454,7 +454,7 @@ namespace GigeVision.Core.Services
             {
                 Assembler.Poll();
                 if (FirewallPunchKeepAliveIntervalInSeconds > 0 &&
-                    Stopwatch.GetElapsedTime(lastFirewallPunchKeepAliveSent).TotalSeconds >= FirewallPunchKeepAliveIntervalInSeconds)
+                    (Stopwatch.GetTimestamp() - lastFirewallPunchKeepAliveSent) / (double)Stopwatch.Frequency >= FirewallPunchKeepAliveIntervalInSeconds)
                 {
                     SendFirewallPunch();
                 }
