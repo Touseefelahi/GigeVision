@@ -204,7 +204,7 @@ namespace GenICam
                 var pFeatureNodes = SelectNodes(node, NodePFeature);
                 foreach (XmlNode pFeatureNode in pFeatureNodes)
                 {
-                    XmlNodeList pNodes = GetAllNodesByAttirbuteValue(attirbuteValue: pFeatureNode.InnerText, attirbuteName: NodeName);
+                    XmlNodeList pNodes = GetAllNodesByAttirbuteValue(attirbuteValue: pFeatureNode.TrimmedText(), attirbuteName: NodeName);
                     foreach (XmlNode pNode in pNodes)
                     {
                         if (pNode != null)
@@ -295,7 +295,7 @@ namespace GenICam
                         case "pVariable":
                             // pVariable could be IntSwissKnife, SwissKnife, Integer, IntReg, Float, FloatReg,
                             IPValue pVariable = null;
-                            var pNode = ReadPNode(node.InnerText);
+                            var pNode = ReadPNode(node.TrimmedText());
                             if (pNode != null)
                             {
                                 switch (pNode.Name)
@@ -324,7 +324,7 @@ namespace GenICam
                             break;
 
                         case NodePValue:
-                            var pValueNode = ReadPNode(node.InnerText);
+                            var pValueNode = ReadPNode(node.TrimmedText());
                             if (pValueNode != null)
                             {
                                 pValue = await GetRegister(pValueNode);
@@ -375,19 +375,19 @@ namespace GenICam
                     switch (node.Name)
                     {
                         case NodeValue:
-                            _ = double.TryParse(node.InnerText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value);
+                            _ = double.TryParse(node.TrimmedText(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value);
                             break;
 
                         case NodeMin:
-                            _ = double.TryParse(node.InnerText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out min);
+                            _ = double.TryParse(node.TrimmedText(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out min);
                             break;
 
                         case NodeMax:
-                            _ = double.TryParse(node.InnerText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out max);
+                            _ = double.TryParse(node.TrimmedText(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out max);
                             break;
 
                         case NodePMin:
-                            pNode = ReadPNode(node.InnerText);
+                            pNode = ReadPNode(node.TrimmedText());
                             if (pNode != null)
                             {
                                 pMin = await PNodeToPValue(pNode);
@@ -396,7 +396,7 @@ namespace GenICam
                             break;
 
                         case NodePMax:
-                            pNode = ReadPNode(node.InnerText);
+                            pNode = ReadPNode(node.TrimmedText());
                             if (pNode != null)
                             {
                                 pMax = await PNodeToPValue(pNode);
@@ -405,11 +405,11 @@ namespace GenICam
                             break;
 
                         case NodeInc:
-                            _ = long.TryParse(node.InnerText, out inc);
+                            _ = node.TrimmedText().TryParseInteger(out inc);
                             break;
 
                         case NodePValue:
-                            pNode = ReadPNode(node.InnerText);
+                            pNode = ReadPNode(node.TrimmedText());
                             if (pNode != null)
                             {
                                 if (IsFormulaNode(pNode))
@@ -435,11 +435,11 @@ namespace GenICam
                             break;
 
                         case NodeRepresentation:
-                            _ = Enum.TryParse<Representation>(node.InnerText, out representation);
+                            _ = Enum.TryParse<Representation>(node.TrimmedText(), out representation);
                             break;
 
                         case "Unit":
-                            unit = node.InnerText;
+                            unit = node.TrimmedText();
                             break;
 
                         default:
@@ -466,7 +466,7 @@ namespace GenICam
                 IPValue pValue = null;
                 if (SelectSingleNode(xmlNode, NodePValue) is XmlNode pValueNode)
                 {
-                    XmlNode pNode = ReadPNode(pValueNode.InnerText);
+                    XmlNode pNode = ReadPNode(pValueNode.TrimmedText());
                     if (pNode != null)
                     {
                         if (IsFormulaNode(pNode))
@@ -513,7 +513,7 @@ namespace GenICam
                     ////XmlNode isImplementedExpr = null;
                     ////if (isImplementedNode != null)
                     ////{
-                    ////    isImplementedExpr = ReadPNode(isImplementedNode.InnerText);
+                    ////    isImplementedExpr = ReadPNode(isImplementedNode.TrimmedText());
                     ////    if (isImplementedExpr != null)
                     ////    {
                     ////        isImplementedValue = await GetRegister(isImplementedExpr);
@@ -524,14 +524,7 @@ namespace GenICam
                     ////    }
                     ////}
                     long entryValue = 0;
-                    if (SelectSingleNode(enumEntry, NodeValue).InnerText.StartsWith("0x"))
-                    {
-                        entryValue = long.Parse(SelectSingleNode(enumEntry, NodeValue).InnerText.Replace("0x", String.Empty), System.Globalization.NumberStyles.HexNumber);
-                    }
-                    else
-                    {
-                        long.TryParse(SelectSingleNode(enumEntry, NodeValue).InnerText, out entryValue);
-                    }
+                    _ = SelectSingleNode(enumEntry, NodeValue).TrimmedText().TryParseInteger(out entryValue);
 
                     entry.Add(enumEntry.Attributes[NodeName].Value, new EnumEntry(entryValue, isImplementedValue));
                 }
@@ -541,7 +534,7 @@ namespace GenICam
                 var enumPValue = SelectSingleNode(xmlNode, NodePValue);
                 if (enumPValue != null)
                 {
-                    var pNode = ReadPNode(enumPValue.InnerText);
+                    var pNode = ReadPNode(enumPValue.TrimmedText());
                     if (pNode != null)
                     {
                         if (IsFormulaNode(pNode))
@@ -581,14 +574,7 @@ namespace GenICam
                 var addressNode = SelectSingleNode(xmlNode, NodeAddress);
                 if (addressNode != null)
                 {
-                    if (addressNode.InnerText.StartsWith("0x"))
-                    {
-                        address = long.Parse(addressNode.InnerText.Substring(2), System.Globalization.NumberStyles.HexNumber);
-                    }
-                    else
-                    {
-                        address = long.Parse(addressNode.InnerText);
-                    }
+                    address = addressNode.TrimmedText().ParseInteger();
                 }
 
                 // Length is a constant or a pointer to another node (pLength); AccessMode defaults to RO
@@ -596,9 +582,9 @@ namespace GenICam
                 var lengthNode = SelectSingleNode(xmlNode, NodeLength);
                 if (lengthNode != null)
                 {
-                    length = ushort.Parse(lengthNode.InnerText);
+                    length = ushort.Parse(lengthNode.TrimmedText());
                 }
-                else if (SelectSingleNode(xmlNode, "pLength") is XmlNode pLengthNode && ReadPNode(pLengthNode.InnerText) is XmlNode lengthTarget)
+                else if (SelectSingleNode(xmlNode, "pLength") is XmlNode pLengthNode && ReadPNode(pLengthNode.TrimmedText()) is XmlNode lengthTarget)
                 {
                     try
                     {
@@ -615,7 +601,7 @@ namespace GenICam
                     length = 64;
                 }
                 var accessModeNode = SelectSingleNode(xmlNode, NodeAccessMode);
-                GenAccessMode accessMode = accessModeNode != null ? (GenAccessMode)Enum.Parse(typeof(GenAccessMode), accessModeNode.InnerText) : GenAccessMode.RO;
+                GenAccessMode accessMode = accessModeNode != null ? (GenAccessMode)Enum.Parse(typeof(GenAccessMode), accessModeNode.TrimmedText()) : GenAccessMode.RO;
 
                 return new GenStringReg(categoryProperties, address, length, accessMode, GenPort, null);
             }
@@ -646,7 +632,7 @@ namespace GenICam
                 var representationNode = SelectSingleNode(xmlNode, NodeRepresentation);
                 if (representationNode != null)
                 {
-                    _ = Enum.TryParse<Representation>(representationNode.InnerText, out representation);
+                    _ = Enum.TryParse<Representation>(representationNode.TrimmedText(), out representation);
                 }
 
                 int convertFromBase = 10;
@@ -660,39 +646,39 @@ namespace GenICam
                     switch (node.Name)
                     {
                         case NodeValue:
-                            value = Convert.ToInt64(node.InnerText, convertFromBase);
+                            value = node.TrimmedText().ParseInteger(convertFromBase);
 
                             break;
 
                         case NodeMin:
-                            min = Convert.ToInt64(node.InnerText, convertFromBase);
+                            min = node.TrimmedText().ParseInteger(convertFromBase);
                             break;
 
                         case NodeMax:
-                            max = Convert.ToInt64(node.InnerText, convertFromBase);
+                            max = node.TrimmedText().ParseInteger(convertFromBase);
                             break;
 
                         case NodeInc:
-                            inc = Convert.ToInt64(node.InnerText, convertFromBase);
+                            inc = node.TrimmedText().ParseInteger(convertFromBase);
                             break;
 
                         case NodePMin:
-                            pNode = ReadPNode(node.InnerText);
+                            pNode = ReadPNode(node.TrimmedText());
                             pMin = await PNodeToPValue(pNode);
 
                             break;
                         case NodePMax:
-                            pNode = ReadPNode(node.InnerText);
+                            pNode = ReadPNode(node.TrimmedText());
                             pMax = await PNodeToPValue(pNode);
                             break;
 
                         case NodePInc:
-                            pNode = ReadPNode(node.InnerText);
+                            pNode = ReadPNode(node.TrimmedText());
                             pInc = await PNodeToPValue(pNode);
                             break;
 
                         case NodePValue:
-                            pNode = ReadPNode(node.InnerText);
+                            pNode = ReadPNode(node.TrimmedText());
                             pValue = await PNodeToPValue(pNode);
                             break;
 
@@ -700,7 +686,7 @@ namespace GenICam
                             break;
 
                         case "Unit":
-                            unit = node.InnerText;
+                            unit = node.TrimmedText();
                             break;
 
                         default:
@@ -728,12 +714,12 @@ namespace GenICam
                     switch (node.Name)
                     {
                         case NodePMin:
-                            var pNode = ReadPNode(node.InnerText);
+                            var pNode = ReadPNode(node.TrimmedText());
                             pMin = await PNodeToPValue(pNode);
 
                             break;
                         case NodePMax:
-                            pNode = ReadPNode(node.InnerText);
+                            pNode = ReadPNode(node.TrimmedText());
                             pMax = await PNodeToPValue(pNode);
                             break;
 
@@ -796,12 +782,12 @@ namespace GenICam
                 var commandValueNode = SelectSingleNode(xmlNode, "CommandValue");
                 if (commandValueNode != null)
                 {
-                    long.TryParse(commandValueNode.InnerText, out commandValue);
+                    _ = commandValueNode.TrimmedText().TryParseInteger(out commandValue);
                 }
 
                 var pValueNode = SelectSingleNode(xmlNode, NodePValue);
 
-                var pNode = ReadPNode(pValueNode.InnerText);
+                var pNode = ReadPNode(pValueNode.TrimmedText());
 
                 if (pNode != null)
                 {
@@ -884,24 +870,24 @@ namespace GenICam
 
                         if (lsbNode != null)
                         {
-                            lsb = short.Parse(lsbNode.InnerText);
+                            lsb = short.Parse(lsbNode.TrimmedText());
                         }
 
                         if (msbNode != null)
                         {
-                            msb = short.Parse(msbNode.InnerText);
+                            msb = short.Parse(msbNode.TrimmedText());
                         }
 
                         if (bitNode != null)
                         {
-                            bit = byte.Parse(bitNode.InnerText);
+                            bit = byte.Parse(bitNode.TrimmedText());
                         }
 
                         var signNode = SelectSingleNode(xmlNode, "Sign");
                         Sign? sign = null;
                         if (signNode != null)
                         {
-                            sign = Enum.Parse<Sign>(signNode.InnerText);
+                            sign = Enum.Parse<Sign>(signNode.TrimmedText());
                         }
 
                         return new GenMaskedIntReg(genRegister.address, genRegister.length, msb, lsb, bit, sign, genRegister.accessMode, genRegister.pAddress, GenPort);
@@ -927,54 +913,68 @@ namespace GenICam
 
                 if (addressNode != null)
                 {
-                    if (addressNode.InnerText.StartsWith("0x"))
-                    {
-                        address = long.Parse(addressNode.InnerText.Substring(2), System.Globalization.NumberStyles.HexNumber);
-                    }
-                    else
-                    {
-                        address = long.Parse(addressNode.InnerText);
-                    }
+                    address = addressNode.TrimmedText().ParseInteger();
                 }
 
                 var lengthNode = SelectSingleNode(xmlNode, NodeLength);
                 if (lengthNode != null)
                 {
-                    length = ushort.Parse(lengthNode.InnerText);
+                    length = ushort.Parse(lengthNode.TrimmedText());
                 }
 
                 if (SelectSingleNode(xmlNode, NodeAccessMode) is XmlNode accessModeNode)
                 {
-                    accessMode = (GenAccessMode)Enum.Parse(typeof(GenAccessMode), accessModeNode.InnerText);
+                    accessMode = (GenAccessMode)Enum.Parse(typeof(GenAccessMode), accessModeNode.TrimmedText());
                 }
 
-                if (SelectSingleNode(xmlNode, nodeName: NodePAddress) is XmlNode pFeatureNode)
+                // A register can have several pAddress nodes; the address is the sum of all of them plus Address.
+                // Hikrobot uses this for per-region registers (Width_RegAddr + RegionSelectorAddressOffset).
+                var pAddresses = new List<IPValue>();
+                foreach (XmlNode pFeatureNode in SelectNodes(xmlNode, NodePAddress))
                 {
-                    var pNode = ReadPNode(pFeatureNode.InnerText);
-
-                    if (pNode != null)
+                    var pNode = ReadPNode(pFeatureNode.TrimmedText());
+                    if (pNode == null)
                     {
-                        switch (pNode.Name)
-                        {
-                            case "IntSwissKnife":
-                            case "SwissKnife":
-                                pAddress = await GetIntSwissKnife(pNode);
-                                break;
-
-                            case "IntConverter":
-                            case "Converter":
-                                pAddress = await GetConverter(pNode);
-                                break;
-
-                            default:
-                                pAddress = await GetRegister(pNode);
-                                pAddress ??= await GetGenCategory(pNode);
-
-                                break;
-                        }
-
-                        pAddress ??= await GetGenCategory(pNode);
+                        continue;
                     }
+
+                    object part;
+                    switch (pNode.Name)
+                    {
+                        case "IntSwissKnife":
+                        case "SwissKnife":
+                            part = await GetIntSwissKnife(pNode);
+                            break;
+
+                        case "IntConverter":
+                        case "Converter":
+                            part = await GetConverter(pNode);
+                            break;
+
+                        default:
+                            part = await GetRegister(pNode);
+                            part ??= await GetGenCategory(pNode);
+                            break;
+                    }
+
+                    part ??= await GetGenCategory(pNode);
+                    if (part is IPValue partValue)
+                    {
+                        pAddresses.Add(partValue);
+                    }
+                    else if (part != null && pAddress == null)
+                    {
+                        pAddress = part;
+                    }
+                }
+
+                if (pAddresses.Count == 1)
+                {
+                    pAddress = pAddresses[0];
+                }
+                else if (pAddresses.Count > 1)
+                {
+                    pAddress = new PValueSum(pAddresses);
                 }
 
                 return (address, pAddress, length, accessMode);
@@ -996,19 +996,12 @@ namespace GenICam
                     switch (node.Name)
                     {
                         case NodeValue:
-                            if (node.InnerText.StartsWith("0x"))
-                            {
-                                value = long.Parse(node.InnerText.Substring(2), System.Globalization.NumberStyles.HexNumber);
-                            }
-                            else
-                            {
-                                _ = long.TryParse(node.InnerText, out value);
-                            }
+                            _ = node.TrimmedText().TryParseInteger(out value);
 
                             break;
 
                         case NodePValue:
-                            var pNode = ReadPNode(node.InnerText);
+                            var pNode = ReadPNode(node.TrimmedText());
                             if (pNode != null)
                             {
                                 if (IsFormulaNode(pNode))
@@ -1067,7 +1060,7 @@ namespace GenICam
                         case "pVariable":
                             // pVariable could be IntSwissKnife, SwissKnife, Integer, IntReg, Float, FloatReg,
                             IPValue pVariable = null;
-                            var pNode = ReadPNode(node.InnerText);
+                            var pNode = ReadPNode(node.TrimmedText());
                             if (pNode != null)
                             {
                                 switch (pNode.Name)
@@ -1096,15 +1089,15 @@ namespace GenICam
                             break;
 
                         case "Constant":
-                            constants.Add(node.Attributes[NodeName].Value, double.Parse(node.InnerText));
+                            constants.Add(node.Attributes[NodeName].Value, double.Parse(node.TrimmedText(), System.Globalization.CultureInfo.InvariantCulture));
                             break;
 
                         case "Expression":
-                            expressions.Add(node.Attributes[NodeName].Value, node.InnerText);
+                            expressions.Add(node.Attributes[NodeName].Value, node.TrimmedText());
                             break;
 
                         case "Formula":
-                            formula = node.InnerText;
+                            formula = node.TrimmedText();
                             break;
 
                         default:
@@ -1144,7 +1137,7 @@ namespace GenICam
                         case "pVariable":
                             // pVariable could be IntSwissKnife, SwissKnife, Integer, IntReg, Float, FloatReg,
                             IPValue pVariable = null;
-                            var pNode = ReadPNode(node.InnerText);
+                            var pNode = ReadPNode(node.TrimmedText());
                             if (pNode != null)
                             {
                                 switch (pNode.Name)
@@ -1173,15 +1166,15 @@ namespace GenICam
                             break;
 
                         case "FormulaTo":
-                            formulaTo = node.InnerText;
+                            formulaTo = node.TrimmedText();
                             break;
 
                         case "FormulaFrom":
-                            formulaFrom = node.InnerText;
+                            formulaFrom = node.TrimmedText();
                             break;
 
                         case NodePValue:
-                            var pValueNode = ReadPNode(node.InnerText);
+                            var pValueNode = ReadPNode(node.TrimmedText());
                             if (pValueNode != null)
                             {
                                 pValue = await GetRegister(pValueNode);
@@ -1193,7 +1186,7 @@ namespace GenICam
                             break;
 
                         case "Slope":
-                            slope = Enum.Parse<Slope>(node.InnerText);
+                            slope = Enum.Parse<Slope>(node.TrimmedText());
                             break;
 
                         default:
@@ -1220,7 +1213,7 @@ namespace GenICam
             {
                 if (xmlNode.Name == NodePFeature)
                 {
-                    xmlNode = ReadPNode(xmlNode.InnerText);
+                    xmlNode = ReadPNode(xmlNode.TrimmedText());
                 }
 
                 GenVisibility visibilty = GenVisibility.Beginner;
@@ -1228,7 +1221,7 @@ namespace GenICam
                 bool isStreamable = false;
 
                 //// if (xmlNode.SelectSingleNode( "DisplayName") is XmlNode displayNameNode)
-                ////    displayName = displayNameNode.InnerText;
+                ////    displayName = displayNameNode.TrimmedText();
 
                 if (displayName == string.Empty)
                 {
@@ -1237,22 +1230,22 @@ namespace GenICam
 
                 if (SelectSingleNode(xmlNode, "Visibility") is XmlNode visibilityNode)
                 {
-                    visibilty = Enum.Parse<GenVisibility>(visibilityNode.InnerText);
+                    visibilty = Enum.Parse<GenVisibility>(visibilityNode.TrimmedText());
                 }
 
                 if (SelectSingleNode(xmlNode, "ToolTip") is XmlNode toolTipNode)
                 {
-                    toolTip = toolTipNode.InnerText;
+                    toolTip = toolTipNode.TrimmedText();
                 }
 
                 if (SelectSingleNode(xmlNode, "Description") is XmlNode descriptionNode)
                 {
-                    description = descriptionNode.InnerText;
+                    description = descriptionNode.TrimmedText();
                 }
 
                 var isStreamableNode = SelectSingleNode(xmlNode, "Streamable");
 
-                if ((isStreamableNode != null) && (isStreamableNode.InnerText == "Yes"))
+                if ((isStreamableNode != null) && (isStreamableNode.TrimmedText() == "Yes"))
                 {
                     isStreamable = true;
                 }
@@ -1357,6 +1350,7 @@ namespace GenICam
         {
             try
             {
+                pNode = pNode?.Trim();
                 if (GetNodeByAttirbuteValue(attirbuteValue: pNode, attirbuteName: NodeName) is XmlNode categoryNode)
                 {
                     return categoryNode;

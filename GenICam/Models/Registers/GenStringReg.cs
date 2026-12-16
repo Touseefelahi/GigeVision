@@ -60,7 +60,7 @@ namespace GenICam
                 //bad check; it has to be checked and handled from GenPort side.
                 if (string.IsNullOrEmpty(reply.Error) && reply.MemoryValue != null)
                 {
-                    Value = Encoding.ASCII.GetString(reply.MemoryValue);
+                    Value = Decode(reply.MemoryValue);
                 }
             }
             catch (DecoderFallbackException ex)
@@ -100,10 +100,14 @@ namespace GenICam
         private async Task<IReplyPacket> SetStringValue(string value, IRegister register)
         {
                 var length = register.GetLength();
-                var pBuffer = ASCIIEncoding.ASCII.GetBytes(value);
+                var pBuffer = Encode(value, length);
 
                 var reply = await register.SetAsync(pBuffer, length);
-                Value = Encoding.ASCII.GetString(reply.MemoryValue);
+                if (reply.IsSentAndReplyReceived)
+                {
+                    Value = value;
+                }
+
                 return reply;
         }
 
@@ -111,15 +115,44 @@ namespace GenICam
         {
 
                 var length = GetLength();
-                var pBuffer = ASCIIEncoding.ASCII.GetBytes(value);
+                var pBuffer = Encode(value, length);
 
                 var reply = await SetAsync(pBuffer, length);
-                Value = Encoding.ASCII.GetString(reply.MemoryValue);
+                if (reply.IsSentAndReplyReceived)
+                {
+                    Value = value;
+                }
+
                 return reply;
         }
 
         /// <inheritdoc/>
         public long GetMaxLength() => Length;
+
+        /// <summary>
+        /// GenICam strings are zero terminated and the register is padded with zeros: keep only the text before the first zero.
+        /// </summary>
+        private static string Decode(byte[] memory)
+        {
+            int end = Array.IndexOf(memory, (byte)0);
+            return Encoding.ASCII.GetString(memory, 0, end < 0 ? memory.Length : end);
+        }
+
+        /// <summary>
+        /// Writes the text and fills the rest of the register with zeros, so the old text does not show after the new one.
+        /// </summary>
+        private static byte[] Encode(string value, long length)
+        {
+            var text = Encoding.ASCII.GetBytes(value ?? string.Empty);
+            if (length <= 0)
+            {
+                return text;
+            }
+
+            var buffer = new byte[length];
+            Array.Copy(text, buffer, Math.Min(text.Length, buffer.Length));
+            return buffer;
+        }
 
         /// <summary>
         /// Gets the reply packet.
