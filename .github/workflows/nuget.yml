@@ -5,7 +5,9 @@
 #      Every package gets version 3.0.1.
 #   2. Actions tab > "NuGet" > "Run workflow". Type a version (e.g. 3.0.1), or leave it empty
 #      to use the <Version> written in each .csproj.
-# Pushes and pull requests to master only build, test and pack (nothing is published).
+#      Untick "Push the packages" to only test the nuget.org login (nothing is published).
+# Pushes to master only build, test and pack. Pull requests from this repo also test the
+# nuget.org login, without publishing anything.
 #
 # Publishing uses nuget.org Trusted Publishing (no long lived API key):
 #   1. On nuget.org: your profile > Trusted Publishing > add a policy with
@@ -26,7 +28,7 @@ on:
         required: false
         default: ''
       publish:
-        description: 'Push the packages to the feed'
+        description: 'Push the packages to nuget.org (untick to only test the login)'
         type: boolean
         default: true
 
@@ -107,7 +109,12 @@ jobs:
 
   publish:
     needs: build
-    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true')
+    # Tags and manual runs publish. Pull requests from this repo (not forks, they get no secrets)
+    # run the same job up to the login, so a broken Trusted Publishing setup shows up before a release.
+    if: >-
+      github.ref_type == 'tag' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -138,6 +145,7 @@ jobs:
           user: ${{ secrets.NUGET_USER }}
 
       - name: Push to nuget.org
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true')
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
