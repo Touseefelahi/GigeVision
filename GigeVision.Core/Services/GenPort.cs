@@ -9,7 +9,7 @@ namespace GigeVision.Core
     /// <summary>
     /// GenICam port on top of GVCP. Registers are 32 bit big endian; longer nodes use READMEM/WRITEMEM.
     /// </summary>
-    public class GenPort : IPort
+    public class GenPort : IPort, IBytePort
     {
         public GenPort(IGvcp gvcp)
         {
@@ -55,6 +55,28 @@ namespace GigeVision.Core
             catch (Exception ex)
             {
                 throw new GvcpException(message: "failed to read register.", ex);
+            }
+        }
+
+        /// <summary>
+        /// Writes bytes as they are (strings). WRITEMEM needs a multiple of 4 bytes, so the end is padded with zeros.
+        /// An address that is not on a 4 byte boundary uses read, modify, write so the bytes before it are kept.
+        /// </summary>
+        public async Task<IReplyPacket> WriteBytesAsync(byte[] data, long address)
+        {
+            try
+            {
+                if ((address & 3) != 0)
+                {
+                    return await ReadModifyWriteAsync((uint)address, data).ConfigureAwait(false);
+                }
+                var padded = new byte[(data.Length + 3) & ~3];
+                Array.Copy(data, padded, data.Length);
+                return await Gvcp.WriteMemoryAsync((uint)address, padded).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                throw new GvcpException(message: "failed to write memory.", ex);
             }
         }
 
