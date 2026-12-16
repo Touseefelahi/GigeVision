@@ -34,6 +34,7 @@ namespace GigeVision.Core.Services
         // Slot of the block the last packet belonged to. Nearly every packet goes to the same block as the one
         // before, so this skips the slot table and the closed block list. Always checked again under the slot lock.
         private volatile Slot? currentSlot;
+        private long lastPollTicks;
         private int learnedPayloadSize;
         private long lastFrameSize;
         private GvspImageInfo lastImageInfo;
@@ -297,12 +298,22 @@ namespace GigeVision.Core.Services
         public void Poll()
         {
             long now = Stopwatch.GetTimestamp();
+            long previousPoll = lastPollTicks;
+            lastPollTicks = now;
             List<Action>? callbacks = null;
             foreach (var slot in slots)
             {
                 lock (slot.Sync)
                 {
                     if (!slot.Active) continue;
+                    if (slot.Packets != slot.PolledPackets)
+                    {
+                        // Packets came since the last poll, so the block was active at least until then.
+                        // The fast path refreshes LastTicks only every few packets, and a slow (paced) stream
+                        // must not look idle.
+                        slot.PolledPackets = slot.Packets;
+                        if (previousPoll > slot.LastTicks) slot.LastTicks = previousPoll;
+                    }
                     long idle = ElapsedMs(slot.LastTicks, now);
                     if (idle >= FrameTimeoutMilliseconds)
                     {
@@ -711,6 +722,7 @@ namespace GigeVision.Core.Services
             public int Expected = -1;
             public int ExpectedFor;
             public int Packets;
+            public int PolledPackets;
             public uint MaxPacketId;
             public bool HasLeader;
             public bool HasTrailer;
@@ -755,6 +767,7 @@ namespace GigeVision.Core.Services
                 Expected = -1;
                 ExpectedFor = 0;
                 Packets = 0;
+                PolledPackets = 0;
                 MaxPacketId = 0;
                 HasLeader = false;
                 HasTrailer = false;

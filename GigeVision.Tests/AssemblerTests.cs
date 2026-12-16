@@ -275,6 +275,34 @@ public class AssemblerTests
     }
 
     [Fact]
+    public void SlowPacedStreamIsNotTreatedAsIdle()
+    {
+        var (assembler, frames, _) = Create(100);
+        assembler.PacketResendEnabled = true;
+        assembler.ResendTimeoutMilliseconds = 200;
+        assembler.FrameTimeoutMilliseconds = 300;
+        int resends = 0;
+        assembler.ResendRequested = (_, _, _, _) => Interlocked.Increment(ref resends);
+        var image = Image(32, 32, 2);
+        var packets = Packets(image, 21, 32, 32, packetSize: 100);
+        Assert.True(packets.Length > 12);
+        // One packet every 40 ms, polled every 5 ms: 8 packets take longer than the resend and frame timeouts,
+        // but no gap between two packets comes close to them
+        foreach (var packet in packets)
+        {
+            assembler.Process(packet);
+            for (int i = 0; i < 8; i++)
+            {
+                Thread.Sleep(5);
+                assembler.Poll();
+            }
+        }
+        var frame = Assert.Single(frames);
+        Assert.Equal(image, frame.data);
+        Assert.Equal(0, resends);
+    }
+
+    [Fact]
     public void PixelFormatHelpers()
     {
         Assert.True(PixelFormatInfo.IsBayer(GigeVision.Core.Enums.PixelFormat.BayerRG8));
