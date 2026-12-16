@@ -14,7 +14,7 @@ namespace GenICam.Tests
     public class Helper
     {
         [Fact]
-        public async void ReadAllRegisters()
+        public async System.Threading.Tasks.Task ReadAllRegisters()
         {
             XmlDocument xmlDocument = new XmlDocument();
             xmlDocument.Load("Imperx.xml");
