@@ -19,6 +19,13 @@
 
   <ItemGroup>
     <ProjectReference Include="..\GigeVision.Core\GigeVision.Core.csproj" />
+    <ProjectReference Include="..\GigeVision.OpenCV\GigeVision.OpenCV.csproj" />
+  </ItemGroup>
+
+  <!-- OpenCV native libraries for the OpenCV tests (they are skipped where no runtime loads) -->
+  <ItemGroup>
+    <PackageReference Include="Emgu.CV.runtime.windows" Version="$(EmguVersion)" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+    <PackageReference Include="Emgu.CV.runtime.mini.macos" Version="$(EmguVersion)" Condition="$([MSBuild]::IsOSPlatform('OSX'))" />
   </ItemGroup>
 
   <ItemGroup>

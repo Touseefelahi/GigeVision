@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GeneratePackageOnBuild>True</GeneratePackageOnBuild>
+    <Description>GigE Vision stream receiver that delivers OpenCV (Emgu CV) Mats, with conversion of every common pixel format (Bayer, packed 10/12 bit, RGB, YUV)</Description>
+    <Version>2.0.0</Version>
+    <Title>GigeVisionLibraryOpenCV</Title>
+    <PackageReleaseNotes>
+      2.0: Built on the GigeVision.Core 3 frame assembler (resend, extended ids, multi thread receive).
+           Mats in the right depth for every format, correct Bayer demosaic codes, packed formats unpacked.
+      1.0: GigE Vision Implementation With OpenCV/EMGU support
+    </PackageReleaseNotes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The application adds the native runtime it needs: Emgu.CV.runtime.windows, Emgu.CV.runtime.mini.macos... -->
+    <PackageReference Include="Emgu.CV" Version="$(EmguVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GigeVision.Core\GigeVision.Core.csproj" />
+  </ItemGroup>
+
+</Project>

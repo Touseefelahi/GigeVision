@@ -30,6 +30,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GigeVision.Tests", "GigeVis
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GigeVision.Avalonia", "GigeVision.Avalonia\GigeVision.Avalonia.csproj", "{A418861C-E6D3-410E-9860-5825676A9206}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GigeVision.OpenCV", "GigeVision.OpenCV\GigeVision.OpenCV.csproj", "{36E3863C-730C-4E71-B4D8-D478AFA133EA}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -205,6 +207,24 @@ Global
 		{A418861C-E6D3-410E-9860-5825676A9206}.Release|x64.Build.0 = Release|Any CPU
 		{A418861C-E6D3-410E-9860-5825676A9206}.Release|x86.ActiveCfg = Release|Any CPU
 		{A418861C-E6D3-410E-9860-5825676A9206}.Release|x86.Build.0 = Release|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.Debug|x64.Build.0 = Debug|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.Debug|x86.Build.0 = Debug|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.PublishLocally|Any CPU.ActiveCfg = Debug|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.PublishLocally|Any CPU.Build.0 = Debug|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.PublishLocally|x64.ActiveCfg = Debug|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.PublishLocally|x64.Build.0 = Debug|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.PublishLocally|x86.ActiveCfg = Debug|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.PublishLocally|x86.Build.0 = Debug|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.Release|Any CPU.Build.0 = Release|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.Release|x64.ActiveCfg = Release|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.Release|x64.Build.0 = Release|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.Release|x86.ActiveCfg = Release|Any CPU
+		{36E3863C-730C-4E71-B4D8-D478AFA133EA}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

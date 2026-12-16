@@ -11,6 +11,7 @@ GigE Vision implementation in C#: GVCP (control), GVSP (streaming) and GenICam (
 - `GigeVision.Avalonia`: image viewer control (wheel zoom, fit, 1:1, pan, pixel position and value) and a device control panel
   that lists every feature of the camera XML with an editor, plus raw register read and write
 - `DeviceControl.Wpf`: WPF device feature tree
+- `GigeVision.OpenCV`: receiver that fills OpenCV (Emgu CV) Mats, with demosaic
 
 ## Projects
 
@@ -18,6 +19,7 @@ GigE Vision implementation in C#: GVCP (control), GVSP (streaming) and GenICam (
 | --- | --- |
 | GigeVision.Core, GenICam | the library |
 | DeviceControl.Wpf, GigeVision.Avalonia | device feature tree (WPF) and viewer + device control (Avalonia) |
+| GigeVision.OpenCV | OpenCV (Emgu CV) receiver and Mat conversion |
 | GigeVisionLibrary.Test.Wpf | WPF sample app |
 | GigeVisionLibrary.Avalonia | Avalonia sample app (discovery, stream, record, snapshot, features) |
 | GigeVisionLibrary.Test.Console | console sample: receives the stream and prints fps and losses |

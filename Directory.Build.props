@@ -5,6 +5,7 @@
     <AvaloniaVersion>12.2.2</AvaloniaVersion>
     <ActiproVersion>26.2.1</ActiproVersion>
     <CommunityToolkitMvvmVersion>8.4.2</CommunityToolkitMvvmVersion>
+    <EmguVersion>4.13.0.5924</EmguVersion>
     <!-- Lets the Windows-only (WPF) projects restore and build on macOS/Linux too -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>
