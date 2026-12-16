@@ -7,11 +7,11 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <Description>Avalonia controls for GigE Vision cameras: image viewer with zoom, fit, pan and pixel readout, and a device control panel for every GenICam feature</Description>
-    <Version>1.0.0</Version>
+    <Version>3.0.0</Version>
     <PackageId>GigeVision.Avalonia</PackageId>
     <PackageTags>GigeVision, Avalonia, camera viewer, GenICam, machine vision</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-    <PackageReleaseNotes>1.0.0: First release. Image viewer (zoom, fit, pan, pixel readout) and device control panel</PackageReleaseNotes>
+    <PackageReleaseNotes>3.0.0: Same as 1.0.0, version lined up with GigeVision.Core 3. 1.0.0: First release. Image viewer (zoom, fit, pan, pixel readout) and device control panel</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>

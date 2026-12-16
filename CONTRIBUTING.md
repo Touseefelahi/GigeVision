@@ -25,6 +25,13 @@ The tests do not need a camera: the end to end tests start a software camera on 
 (see [GigeVision.Tests/Simulator](GigeVision.Tests/Simulator)). To run the tests on .NET 6, 8 and 10,
 add `-p:TestAllFrameworks=true` (the .NET 6 and 8 runtimes must be installed).
 
+If you change the stream receiver, run the receiver benchmarks before and after and put the numbers in the
+pull request. They are skipped unless `GIGE_BENCH` is set:
+
+```
+GIGE_BENCH=1 dotnet test GigeVision.Tests -c Release --filter ReceiverBenchmarks --logger "console;verbosity=detailed"
+```
+
 The WPF projects build on any OS but only run on Windows.
 
 ## Pull requests

@@ -1,6 +1,7 @@
 using GigeVision.Core.Enums;
 using System;
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 
 namespace GigeVision.Core.Models
 {
@@ -51,6 +52,7 @@ namespace GigeVision.Core.Models
         public const int StandardHeaderLength = 8;
         public const int ExtendedHeaderLength = 20;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private GvspPacket(ReadOnlySpan<byte> packet, bool extended)
         {
             Raw = packet;
@@ -100,6 +102,7 @@ namespace GigeVision.Core.Models
         /// <summary>
         /// Parses the header, false if the packet is too short or not GVSP
         /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryParse(ReadOnlySpan<byte> packet, out GvspPacket result)
         {
             result = default;

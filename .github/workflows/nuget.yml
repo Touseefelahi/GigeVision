@@ -2,9 +2,11 @@
 #
 # Publish a release, two ways:
 #   1. Push a tag:  git tag v3.0.1 && git push origin v3.0.1
-#      Every package gets version 3.0.1.
-#   2. Actions tab > "NuGet" > "Run workflow". Type a version (e.g. 3.0.1), or leave it empty
-#      to use the <Version> written in each .csproj.
+#      Each package keeps the <Version> written in its .csproj. The tag must match the version of
+#      GigeVision.Core (the run stops otherwise). Packages whose version is already on nuget.org are skipped,
+#      so only the packages you bumped are published.
+#   2. Actions tab > "NuGet" > "Run workflow". Leave the version empty to use the <Version> in each .csproj
+#      (same as a tag), or type one (e.g. 3.1.0-beta1) to give EVERY package that version.
 #      Untick "Push the packages" to only test the nuget.org login (nothing is published).
 # Pushes to master only build, test and pack. Pull requests from this repo also test the
 # nuget.org login, without publishing anything.
@@ -67,9 +69,17 @@ jobs:
         env:
           INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
+          # A tag never overrides the versions: each package keeps the one in its .csproj.
+          # Only a version typed by hand in a manual run is forced on every package.
+          VERSION=""
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            CORE_VERSION=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' GigeVision.Core/GigeVision.Core.csproj | head -n 1)
+            if [ "$TAG_VERSION" != "$CORE_VERSION" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match GigeVision.Core <Version> $CORE_VERSION. Bump the .csproj versions first, or tag v$CORE_VERSION."
+              exit 1
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             VERSION="${INPUT_VERSION#v}"
           fi
           if [ -n "$VERSION" ] && ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$'; then

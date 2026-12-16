@@ -219,6 +219,90 @@ public class AssemblerTests
     }
 
     [Fact]
+    public void CountsEveryPacketAndLatePacketsAreDuplicates()
+    {
+        var (assembler, frames, _) = Create();
+        var image = Image(640, 480);
+        var packets = Packets(image, 3, 640, 480);
+        foreach (var packet in packets) assembler.Process(packet);
+        Assert.Single(frames);
+        Assert.Equal(packets.Length, assembler.PacketsReceived);
+        // The frame is delivered as soon as its last data packet is in, so the trailer comes after the close
+        Assert.Equal(1, assembler.DuplicatePackets);
+
+        // A data packet of the closed block (a late resend) is not a new block
+        assembler.Process(packets[5]);
+        Assert.Single(frames);
+        Assert.Equal(2, assembler.DuplicatePackets);
+        Assert.Equal(packets.Length + 1, assembler.PacketsReceived);
+    }
+
+    [Fact]
+    public void DuplicateDataPacketsInTheMiddleOfABlockAreIgnored()
+    {
+        var (assembler, frames, _) = Create();
+        var image = Image(640, 480, 3);
+        var packets = Packets(image, 9, 640, 480);
+        for (int i = 0; i < packets.Length; i++)
+        {
+            assembler.Process(packets[i]);
+            if (i > 0 && i < packets.Length - 1) assembler.Process(packets[i]);
+        }
+        var frame = Assert.Single(frames);
+        Assert.Equal(image, frame.data);
+        // Every repeated data packet, plus the trailer that comes after the frame was delivered
+        Assert.Equal(packets.Length - 1, assembler.DuplicatePackets);
+    }
+
+    [Fact]
+    public void ResentPacketsAreCountedOnTheFastPath()
+    {
+        var (assembler, frames, _) = Create();
+        var image = Image(640, 480, 4);
+        var packets = Packets(image, 11, 640, 480);
+        // Mark a few data packets as resent (status 0x0100), they still go to their place
+        foreach (int i in new[] { 3, 4, 50 })
+        {
+            packets[i] = (byte[])packets[i].Clone();
+            packets[i][0] = 0x01;
+            packets[i][1] = 0x00;
+        }
+        foreach (var packet in packets) assembler.Process(packet);
+        var frame = Assert.Single(frames);
+        Assert.Equal(image, frame.data);
+        Assert.Equal(3, frame.frame.ResentPackets);
+        Assert.Equal(3, assembler.PacketsRecovered);
+    }
+
+    [Fact]
+    public void SlowPacedStreamIsNotTreatedAsIdle()
+    {
+        var (assembler, frames, _) = Create(100);
+        assembler.PacketResendEnabled = true;
+        assembler.ResendTimeoutMilliseconds = 200;
+        assembler.FrameTimeoutMilliseconds = 300;
+        int resends = 0;
+        assembler.ResendRequested = (_, _, _, _) => Interlocked.Increment(ref resends);
+        var image = Image(32, 32, 2);
+        var packets = Packets(image, 21, 32, 32, packetSize: 100);
+        Assert.True(packets.Length > 12);
+        // One packet every 40 ms, polled every 5 ms: 8 packets take longer than the resend and frame timeouts,
+        // but no gap between two packets comes close to them
+        foreach (var packet in packets)
+        {
+            assembler.Process(packet);
+            for (int i = 0; i < 8; i++)
+            {
+                Thread.Sleep(5);
+                assembler.Poll();
+            }
+        }
+        var frame = Assert.Single(frames);
+        Assert.Equal(image, frame.data);
+        Assert.Equal(0, resends);
+    }
+
+    [Fact]
     public void PixelFormatHelpers()
     {
         Assert.True(PixelFormatInfo.IsBayer(GigeVision.Core.Enums.PixelFormat.BayerRG8));

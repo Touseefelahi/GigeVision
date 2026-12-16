@@ -1,6 +1,7 @@
 using GigeVision.Core.Enums;
 using GigeVision.Core.Models;
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
@@ -19,12 +20,21 @@ namespace GigeVision.Core.Services
     public sealed class GvspFrameAssembler
     {
         private const int RecentBlockCount = 32;
+
+        // Payload packets refresh the slot's idle clock only once every this many packets
+        // (reading the clock costs about as much as the rest of the packet work at 1500 byte packets)
+        private const int ClockRefreshMask = 7;
         private readonly FrameBufferPool pool = new();
         private readonly Slot[] slots;
         private readonly object tableLock = new();
         private readonly ulong[] recentBlocks = new ulong[RecentBlockCount];
         private readonly object recentLock = new();
         private int recentIndex;
+
+        // Slot of the block the last packet belonged to. Nearly every packet goes to the same block as the one
+        // before, so this skips the slot table and the closed block list. Always checked again under the slot lock.
+        private volatile Slot? currentSlot;
+        private long lastPollTicks;
         private int learnedPayloadSize;
         private long lastFrameSize;
         private GvspImageInfo lastImageInfo;
@@ -150,27 +160,92 @@ namespace GigeVision.Core.Services
         /// </summary>
         public void Process(ReadOnlySpan<byte> datagram)
         {
+            if (TryProcessFast(datagram)) return;
+
             if (!GvspPacket.TryParse(datagram, out var packet))
             {
                 Interlocked.Increment(ref InvalidPackets);
                 return;
             }
-            Interlocked.Increment(ref PacketsReceived);
             if (((ushort)packet.Status & 0x8000) != 0)
             {
                 // Error answer to a resend (packet unavailable...): the block will time out
+                Interlocked.Increment(ref PacketsReceived);
                 Interlocked.Increment(ref InvalidPackets);
                 return;
             }
-            if (!packet.IsExtendedId && packet.BlockId == 0)
+            ulong blockId = packet.BlockId;
+            if (!packet.IsExtendedId && blockId == 0)
             {
                 // Block id 0 is reserved (test packets)
+                Interlocked.Increment(ref PacketsReceived);
                 return;
             }
-            IsExtendedId = packet.IsExtendedId;
-            ulong blockId = packet.BlockId;
+            if (IsExtendedId != packet.IsExtendedId) IsExtendedId = packet.IsExtendedId;
+            ProcessSlow(packet, blockId);
+        }
+
+        /// <summary>
+        /// Fast path, taken by nearly every packet: a data packet of the block in progress.
+        /// It reads the few header bytes it needs straight from the datagram (like the old receive loop did),
+        /// takes one lock, reads the clock only every few packets and touches no shared counter.
+        /// Anything else (leader, trailer, new block, resend after the trailer, error status) returns false
+        /// and goes the full way.
+        /// </summary>
+        private bool TryProcessFast(ReadOnlySpan<byte> datagram)
+        {
+            var current = currentSlot;
+            if (current == null || datagram.Length < GvspPacket.StandardHeaderLength) return false;
+            byte formatByte = datagram[4];
+            ulong blockId;
+            uint packetId;
+            int headerLength;
+            if (formatByte == 0x03)
+            {
+                blockId = BinaryPrimitives.ReadUInt16BigEndian(datagram.Slice(2));
+                packetId = (uint)((datagram[5] << 16) | (datagram[6] << 8) | datagram[7]);
+                headerLength = GvspPacket.StandardHeaderLength;
+            }
+            else if (formatByte == 0x83 && datagram.Length >= GvspPacket.ExtendedHeaderLength)
+            {
+                blockId = BinaryPrimitives.ReadUInt64BigEndian(datagram.Slice(8));
+                packetId = BinaryPrimitives.ReadUInt32BigEndian(datagram.Slice(16));
+                headerLength = GvspPacket.ExtendedHeaderLength;
+            }
+            else
+            {
+                return false;
+            }
+            ushort status = BinaryPrimitives.ReadUInt16BigEndian(datagram);
+            if ((status & 0x8000) != 0 || packetId == 0 || current.BlockId != blockId) return false;
+
+            List<Action>? callbacks = null;
+            lock (current.Sync)
+            {
+                if (!current.Active || current.BlockId != blockId || current.HasTrailer) return false;
+                current.Packets++;
+                OnPayload(current, datagram.Slice(headerLength), packetId, status == (ushort)GvcpStatus.GEV_STATUS_PACKET_RESEND);
+                if ((current.Packets & ClockRefreshMask) == 0)
+                {
+                    current.LastTicks = Stopwatch.GetTimestamp();
+                }
+                if (current.Expected >= 0 && current.Received >= current.Expected && current.HasLeader)
+                {
+                    Close(current, ref callbacks);
+                }
+            }
+            Run(callbacks);
+            return true;
+        }
+
+        /// <summary>
+        /// Leader, trailer, first packet of a block, resends after the trailer, out of order blocks
+        /// </summary>
+        private void ProcessSlow(GvspPacket packet, ulong blockId)
+        {
             if (IsRecentlyClosed(blockId))
             {
+                Interlocked.Increment(ref PacketsReceived);
                 Interlocked.Increment(ref DuplicatePackets);
                 return;
             }
@@ -178,12 +253,15 @@ namespace GigeVision.Core.Services
             long now = Stopwatch.GetTimestamp();
             List<Action>? callbacks = null;
             var slot = GetOrCreateSlot(blockId, now, ref callbacks);
+            bool counted = false;
             if (slot != null)
             {
                 lock (slot.Sync)
                 {
                     if (slot.Active && slot.BlockId == blockId)
                     {
+                        counted = true;
+                        slot.Packets++;
                         slot.Extended = packet.IsExtendedId;
                         slot.LastTicks = now;
                         switch (packet.Format)
@@ -202,8 +280,14 @@ namespace GigeVision.Core.Services
                                 break;
                         }
                         Evaluate(slot, now, ref callbacks);
+                        if (slot.Active && packet.Format != GvspPacketFormat.Trailer) currentSlot = slot;
                     }
                 }
+            }
+            if (!counted)
+            {
+                Interlocked.Increment(ref PacketsReceived);
+                if (slot == null) Interlocked.Increment(ref DuplicatePackets);
             }
             Run(callbacks);
         }
@@ -214,12 +298,22 @@ namespace GigeVision.Core.Services
         public void Poll()
         {
             long now = Stopwatch.GetTimestamp();
+            long previousPoll = lastPollTicks;
+            lastPollTicks = now;
             List<Action>? callbacks = null;
             foreach (var slot in slots)
             {
                 lock (slot.Sync)
                 {
                     if (!slot.Active) continue;
+                    if (slot.Packets != slot.PolledPackets)
+                    {
+                        // Packets came since the last poll, so the block was active at least until then.
+                        // The fast path refreshes LastTicks only every few packets, and a slow (paced) stream
+                        // must not look idle.
+                        slot.PolledPackets = slot.Packets;
+                        if (previousPoll > slot.LastTicks) slot.LastTicks = previousPoll;
+                    }
                     long idle = ElapsedMs(slot.LastTicks, now);
                     if (idle >= FrameTimeoutMilliseconds)
                     {
@@ -262,6 +356,7 @@ namespace GigeVision.Core.Services
                     {
                         if (slot.Active)
                         {
+                            FlushPacketCount(slot);
                             pool.Return(slot.Buffer);
                             slot.Clear();
                         }
@@ -304,6 +399,11 @@ namespace GigeVision.Core.Services
                     {
                         free ??= slot;
                     }
+                }
+                if (IsRecentlyClosed(blockId))
+                {
+                    // Another thread closed this block after the caller checked: a late packet, not a new block
+                    return null;
                 }
                 if (free == null)
                 {
@@ -362,18 +462,22 @@ namespace GigeVision.Core.Services
                 if (payloadSize > 0 && !slot.HasTrailer)
                 {
                     slot.Expected = (int)((slot.DataLength + payloadSize - 1) / payloadSize);
+                    slot.ExpectedFor = payloadSize;
                 }
             }
         }
 
         private void OnPayload(Slot slot, GvspPacket packet)
         {
-            uint packetId = packet.PacketId;
-            if (packetId == 0)
+            if (packet.PacketId == 0)
             {
                 return;
             }
-            var data = packet.Body;
+            OnPayload(slot, packet.Body, packet.PacketId, packet.Status == GvcpStatus.GEV_STATUS_PACKET_RESEND);
+        }
+
+        private void OnPayload(Slot slot, ReadOnlySpan<byte> data, uint packetId, bool resent)
+        {
             int length = data.Length;
             if (length > learnedPayloadSize)
             {
@@ -398,14 +502,15 @@ namespace GigeVision.Core.Services
             data.Slice(0, length).CopyTo(slot.Buffer.AsSpan((int)offset, length));
             slot.Received++;
             if (end > slot.WrittenEnd) slot.WrittenEnd = end;
-            if (packet.Status == GvcpStatus.GEV_STATUS_PACKET_RESEND)
+            if (resent)
             {
                 slot.Resent++;
                 Interlocked.Increment(ref PacketsRecovered);
             }
-            if (!slot.HasTrailer && slot.HasLeader && slot.DataLength > 0 && payloadSize > 0)
+            if (!slot.HasTrailer && slot.HasLeader && slot.DataLength > 0 && payloadSize > 0 && payloadSize != slot.ExpectedFor)
             {
                 slot.Expected = (int)((slot.DataLength + payloadSize - 1) / payloadSize);
+                slot.ExpectedFor = payloadSize;
             }
         }
 
@@ -523,6 +628,7 @@ namespace GigeVision.Core.Services
             if (expected < 0) expected = (int)slot.MaxPacketId;
             int missing = Math.Max(0, expected - slot.Received);
             RememberClosed(blockId);
+            FlushPacketCount(slot);
 
             if (slot.Received == 0 || missing > MissingPacketTolerance || slot.Buffer == null)
             {
@@ -570,6 +676,18 @@ namespace GigeVision.Core.Services
             }
         }
 
+        /// <summary>
+        /// Packets of a block are counted in the slot (no shared counter per packet) and added up when it closes
+        /// </summary>
+        private void FlushPacketCount(Slot slot)
+        {
+            if (slot.Packets > 0)
+            {
+                Interlocked.Add(ref PacketsReceived, slot.Packets);
+                slot.Packets = 0;
+            }
+        }
+
         private void RememberClosed(ulong blockId)
         {
             lock (recentLock)
@@ -602,6 +720,9 @@ namespace GigeVision.Core.Services
             public ulong[] Bitmap = new ulong[64];
             public int Received;
             public int Expected = -1;
+            public int ExpectedFor;
+            public int Packets;
+            public int PolledPackets;
             public uint MaxPacketId;
             public bool HasLeader;
             public bool HasTrailer;
@@ -644,6 +765,9 @@ namespace GigeVision.Core.Services
                 Array.Clear(Bitmap);
                 Received = 0;
                 Expected = -1;
+                ExpectedFor = 0;
+                Packets = 0;
+                PolledPackets = 0;
                 MaxPacketId = 0;
                 HasLeader = false;
                 HasTrailer = false;

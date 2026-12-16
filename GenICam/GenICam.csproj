@@ -8,9 +8,11 @@
     <Description>GenICam XML parser and feature model for .NET (integers, floats, enums, commands, SwissKnife formulas), used by GigeVision.Core</Description>
     <PackageTags>GenICam, GigeVision, machine vision, camera</PackageTags>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-    <Version>3.0.0</Version>
+    <Version>3.0.1</Version>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
 	  <PackageReleaseNotes>
+      3.0.1: Float features with units (IDoubleValue), string registers written and read byte for byte, values padded with newlines
+      in vendor XML (Hikrobot) trimmed, multi pAddress registers, safe read-modify-write of short registers, formulas no longer changed after use.
       3.0.0: Targets .NET 6, 8 and 10. Built-in formula evaluator (no mXparser)
       2.3.1: 	Added support for .net10.0
       2.3: Improved XML parsing
